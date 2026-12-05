@@ -531,10 +531,54 @@
     tools.prepend(span);
   }
 
+  /* ---------------- 主题切换 ---------------- */
+  const THEMES = [
+    { id: "dusk", icon: "🌇", name: "暮光（原版）", tip: "暗紫星空" },
+    { id: "moon", icon: "🌙", name: "月夜（原版）", tip: "深蓝冷色" },
+    { id: "plain", icon: "⬜", name: "简约", tip: "浅灰白 + 蓝色，无壁纸" },
+  ];
+
+  function applyTheme(id) {
+    document.body.dataset.theme = id;
+    try { localStorage.setItem("star-theme", id); } catch (e) {}
+    $$(".fin-theme-switch button").forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.theme === id));
+    });
+  }
+
+  function setupThemeSwitch() {
+    const tools = document.querySelector("header .tools");
+    if (!tools || $("#fin-theme-switch")) return;
+
+    const wrap = document.createElement("div");
+    wrap.className = "fin-theme-switch";
+    wrap.id = "fin-theme-switch";
+    wrap.innerHTML = THEMES.map(
+      (t) => `<button type="button" data-theme="${t.id}" title="${t.name} · ${t.tip}" aria-pressed="false">${t.icon}</button>`
+    ).join("");
+    tools.prepend(wrap);
+
+    // 隐藏原版 ☾ 按钮，避免两个入口
+    const oldBtn = $("#theme");
+    if (oldBtn) oldBtn.style.display = "none";
+
+    wrap.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-theme]");
+      if (!btn) return;
+      applyTheme(btn.dataset.theme);
+      const t = THEMES.find((x) => x.id === btn.dataset.theme);
+      if (t) notify(`已切换：${t.name}`);
+    });
+
+    const current = document.body.dataset.theme || "dusk";
+    applyTheme(THEMES.some((t) => t.id === current) ? current : "dusk");
+  }
+
   /* ---------------- 启动 ---------------- */
   async function boot() {
     if (!(await ensureLogin())) return;
     addUserBadge();
+    setupThemeSwitch();
     ledgerPage();
     assistantPage();
     bindShortcuts();

@@ -109,7 +109,7 @@ function validateBackup(obj){
  if(!Array.isArray(d.tasks)||d.tasks.length>2000||!d.tasks.every(t=>plain(t)&&text(t.text,70)&&typeof t.done==='boolean'))throw Error('备份中的待办格式无效。');
  if(!plain(d.notes)||Object.keys(d.notes).length>2000||!Object.entries(d.notes).every(([k,v])=>text(k,60)&&typeof v==='string'&&v.length<=3000&&!['__proto__','constructor','prototype'].includes(k)))throw Error('备份中的手记格式无效。');
  if(!Array.isArray(d.ideas)||d.ideas.length>2000||!d.ideas.every(t=>text(t,60))||new Set(d.ideas).size!==d.ideas.length)throw Error('备份中的灵感格式无效。');
- if(!['dusk','moon'].includes(d.theme)||typeof d.sfx!=='boolean')throw Error('备份中的设置格式无效。');
+ if(!['dusk','moon','plain'].includes(d.theme)||typeof d.sfx!=='boolean')throw Error('备份中的设置格式无效。');
  return{tasks:d.tasks.map(t=>({text:t.text.trim(),done:t.done})),notes:Object.fromEntries(Object.entries(d.notes)),ideas:[...d.ideas],theme:d.theme,sfx:d.sfx};
 }
 $('#backup-file').onchange=async()=>{pendingBackup=null;$('#backup-error').textContent='';$('#backup-preview').classList.add('hidden');const file=$('#backup-file').files[0];if(!file)return;try{if(file.size>2*1024*1024)throw Error('文件超过 2MB，请选择星旅工作台备份。');pendingBackup=validateBackup(JSON.parse(await file.text()));$('#backup-summary').textContent=`将导入 ${pendingBackup.tasks.length} 项待办、${Object.keys(pendingBackup.notes).length} 篇手记、${pendingBackup.ideas.length} 条灵感，以及主题和音效设置。`;$('#backup-preview').classList.remove('hidden')}catch(e){$('#backup-error').textContent=e instanceof SyntaxError?'文件不是有效的 JSON 备份。':e.message}};

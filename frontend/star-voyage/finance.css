@@ -2,6 +2,128 @@
    财务工作台扩展样式（在星旅工作台原有样式上叠加）
    ========================================== */
 
+/* ---------- 主题：简约（浅灰白 + 蓝色主色，无星空壁纸）---------- */
+body[data-theme="plain"] {
+  --ink: #1f2937;
+  --muted: #6b7280;
+  --gold: #2563eb;
+  --line: #e5e7eb;
+  --panel: #ffffff;
+  background: #f5f7fb;
+  color: #1f2937;
+}
+body[data-theme="plain"] .wallpaper,
+body[data-theme="plain"] .veil { display: none; }
+
+body[data-theme="plain"] .glass,
+body[data-theme="plain"] .fin-tablewrap,
+body[data-theme="plain"] .fin-chatlog,
+body[data-theme="plain"] .fin-stat,
+body[data-theme="plain"] .card {
+  background: #ffffff;
+  border-color: #e5e7eb;
+  box-shadow: 0 2px 10px #0f172a0f;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+body[data-theme="plain"] header .brand,
+body[data-theme="plain"] h1,
+body[data-theme="plain"] h2,
+body[data-theme="plain"] .fin-head h1 { color: #111827; }
+body[data-theme="plain"] p,
+body[data-theme="plain"] .fin-head p,
+body[data-theme="plain"] footer { color: #6b7280; }
+
+body[data-theme="plain"] nav button { color: #374151; }
+body[data-theme="plain"] nav button[aria-selected="true"] {
+  background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8;
+  box-shadow: none;
+}
+body[data-theme="plain"] .tools button {
+  border-color: #e5e7eb; background: #fff; color: #374151;
+}
+body[data-theme="plain"] .shortcut { background: #fff; border-color: #e5e7eb; color: #374151; }
+body[data-theme="plain"] .shortcut:hover { border-color: #93c5fd; box-shadow: 0 6px 18px #2563eb1a; }
+
+body[data-theme="plain"] .fin-table th { background: #f8fafc; color: #475569; border-bottom-color: #e5e7eb; }
+body[data-theme="plain"] .fin-table td { border-bottom-color: #f1f5f9; color: #1f2937; }
+body[data-theme="plain"] .fin-table tbody tr:hover { background: #f8fafc; }
+body[data-theme="plain"] .fin-table td.num { color: #2563eb; }
+
+body[data-theme="plain"] .fin-stat .v { color: #2563eb; }
+body[data-theme="plain"] .fin-stat .k,
+body[data-theme="plain"] .fin-stat .s { color: #6b7280; }
+body[data-theme="plain"] .fin-stat.warn .v { color: #dc2626; }
+
+body[data-theme="plain"] .fin-toolbar input[type="search"],
+body[data-theme="plain"] .fin-chatbar textarea,
+body[data-theme="plain"] .todo-item {
+  background: #fff; border-color: #e5e7eb; color: #1f2937;
+}
+body[data-theme="plain"] .fin-toolbar input[type="search"]::placeholder,
+body[data-theme="plain"] .fin-chatbar textarea::placeholder { color: #9ca3af; }
+body[data-theme="plain"] .fin-chip { background: #fff; border-color: #e5e7eb; color: #374151; }
+body[data-theme="plain"] .fin-chip[aria-pressed="true"] {
+  background: #eff6ff; border-color: #93c5fd; color: #1d4ed8;
+}
+body[data-theme="plain"] .fin-actions button,
+body[data-theme="plain"] .fin-btn {
+  background: #fff; border-color: #e5e7eb; color: #374151;
+}
+body[data-theme="plain"] .fin-msg.user .bubble {
+  background: #2563eb; border-color: #2563eb; color: #fff;
+}
+body[data-theme="plain"] .fin-msg.bot .bubble {
+  background: #fff; border-color: #e5e7eb; color: #1f2937;
+}
+body[data-theme="plain"] .fin-msg .who { color: #9ca3af; }
+body[data-theme="plain"] .fin-chatbar button {
+  background: #2563eb; border-color: #2563eb; color: #fff;
+}
+body[data-theme="plain"] .fin-quick button { background: #fff; border-color: #e5e7eb; color: #374151; }
+
+body[data-theme="plain"] .fin-login-mask {
+  background: #f5f7fb;
+  backdrop-filter: none;
+}
+body[data-theme="plain"] .fin-login-card {
+  background: #fff; border-color: #e5e7eb;
+  box-shadow: 0 20px 60px #0f172a1a;
+}
+body[data-theme="plain"] .fin-login-card h1 { color: #111827; }
+body[data-theme="plain"] .fin-login-card p { color: #6b7280; }
+body[data-theme="plain"] .fin-login-card label { color: #374151; }
+body[data-theme="plain"] .fin-login-card input {
+  background: #fff; border-color: #d1d5db; color: #1f2937;
+}
+body[data-theme="plain"] .fin-login-card button {
+  background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600;
+}
+body[data-theme="plain"] .fin-theme-switch { background: #fff; border-color: #e5e7eb; }
+body[data-theme="plain"] .fin-theme-switch button:hover { background: #f1f5f9; }
+body[data-theme="plain"] .fin-theme-switch button[aria-pressed="true"] {
+  background: #dbeafe; box-shadow: inset 0 0 0 1px #2563eb;
+}
+
+/* ---------- 主题切换按钮组 ---------- */
+.fin-theme-switch {
+  display: flex; align-items: center; gap: 4px;
+  margin-left: 6px; padding: 3px;
+  border-radius: 18px; border: 1px solid var(--line);
+  background: #ffffff10;
+}
+.fin-theme-switch button {
+  border: 0; background: transparent; color: inherit;
+  width: 28px; height: 28px; border-radius: 50%;
+  font-size: 14px; cursor: pointer; line-height: 1;
+  transition: background .3s var(--ease), transform .3s var(--ease);
+}
+.fin-theme-switch button:hover { transform: scale(1.12); background: #ffffff22; }
+.fin-theme-switch button[aria-pressed="true"] {
+  background: #c7a1ec55;
+  box-shadow: inset 0 0 0 1px var(--gold);
+}
+
 /* 登录遮罩 */
 .fin-login-mask {
   position: fixed; inset: 0; z-index: 999;

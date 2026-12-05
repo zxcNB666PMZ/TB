@@ -425,6 +425,8 @@
         <button type="button" class="primary" id="import-confirm">确认入库</button>
       </div>`;
     document.body.append(dlg);
+    // 关键：dialog 元素默认是隐藏的，必须 showModal() 才能显示
+    dlg.showModal();
 
     $("#import-cancel").addEventListener("click", () => dlg.close());
 

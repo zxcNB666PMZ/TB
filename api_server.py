@@ -276,6 +276,10 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
         results.append({"file": name, "record": record, "problems": problems})
 
     ok = sum(1 for r in results if r.get("record"))
+    print(f"[extract] 收到 {len(files)} 个文件，成功识别 {ok} 个", flush=True)
+    for r in results:
+        if r.get("error"):
+            print(f"[extract] {r.get('file')} 失败：{r['error']}", flush=True)
     return {"results": results, "ok_count": ok, "total": len(results)}
 
 

@@ -1,0 +1,34 @@
+const {chromium}=require('playwright');
+const path=require('path');
+const {pathToFileURL}=require('url');
+(async()=>{
+ const browser=await chromium.launch({headless:true,channel:'chrome'});
+ const page=await browser.newPage({viewport:{width:1440,height:1000}});
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ async function revealAll(){await page.evaluate(async()=>{for(let y=0;y<document.body.scrollHeight;y+=innerHeight*.7){scrollTo(0,y);await new Promise(r=>setTimeout(r,180))}scrollTo(0,0)});await page.waitForTimeout(900)}
+ await page.goto(pathToFileURL(path.join(__dirname,'index.html')).href);
+ await page.waitForTimeout(1200);
+ if(!await page.evaluate(()=>!!(window.gsap&&window.ScrollTrigger&&window.CustomEase)))throw Error('Missing animation libraries');
+ await revealAll();await page.screenshot({path:path.join(__dirname,'preview-desktop.png'),fullPage:true});
+ await page.locator('#newtask').fill('验证工作台');await page.locator('#taskform button').click();
+ await page.locator('#tasks input').first().check();
+ if(!await page.locator('#progresslabel').textContent().then(s=>s.includes('1 / 4')))throw Error('Task progress failed');
+ await page.locator('#theme').click();await page.waitForTimeout(1000);
+ if(await page.locator('body').getAttribute('data-theme')!=='moon')throw Error('Theme failed');
+ await page.locator('#tab-ideas').click();await page.waitForTimeout(1000);
+ await page.locator('#newidea').click();await page.locator('#notetitle').fill('测试灵感');await page.locator('#notebody').fill('已保存');await page.locator('#noteform button[type=submit]').click();
+ if(!await page.locator('#idealist').textContent().then(s=>s.includes('测试灵感')))throw Error('Note failed');
+ await page.locator('#tab-home').click();await page.waitForTimeout(1000);
+ await page.locator('#start').click();await page.waitForTimeout(1100);if(await page.locator('#time').textContent()==='25:00')throw Error('Timer failed');await page.locator('#start').click();
+ await page.evaluate(()=>localStorage.clear());
+ await page.setViewportSize({width:390,height:844});await page.reload();await page.waitForTimeout(1200);
+ if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Mobile horizontal overflow');
+ await revealAll();await page.screenshot({path:path.join(__dirname,'preview-mobile.png'),fullPage:true});
+ await page.emulateMedia({reducedMotion:'reduce'});await page.reload();
+ if(!await page.locator('h1').first().isVisible())throw Error('Reduced motion hidden content');
+ await page.route('**/vendor/**',route=>route.abort());await page.reload();
+ if(!await page.locator('.card').first().isVisible())throw Error('Fallback hidden content');
+ if(errors.length)throw Error(errors.join('\n'));
+ console.log('PASS: GSAP, tasks, notes, themes, timer, mobile, reduced motion, missing-library fallback; no page errors.');
+ await browser.close();
+})().catch(e=>{console.error(e);process.exit(1)});

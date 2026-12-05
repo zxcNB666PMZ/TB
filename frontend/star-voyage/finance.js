@@ -1,0 +1,472 @@
+/* ==========================================
+   财务工作台前端逻辑
+   - 登录（用户名密码换 token）
+   - 财务总览（实时数据）
+   - 发票台账（搜索/筛选/列表）
+   - AI 财务助手（复用后端 agent）
+   - 待办（存服务器，多设备同步）
+   - 多维表格同步入口
+   ========================================== */
+(() => {
+  "use strict";
+
+  const $ = (s) => document.querySelector(s);
+  const $$ = (s) => [...document.querySelectorAll(s)];
+  const TOKEN_KEY = "fin-token";
+  let token = localStorage.getItem(TOKEN_KEY) || "";
+  let me = null;
+
+  /* ---------------- 基础工具 ---------------- */
+  function notify(text) {
+    const t = $("#toast");
+    if (!t) return;
+    t.textContent = text;
+    t.classList.add("show");
+    clearTimeout(t._tid);
+    t._tid = setTimeout(() => t.classList.remove("show"), 2800);
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+
+  function money(n) {
+    return "¥" + Number(n || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: "Bearer " + token } : {}),
+        ...(opts.headers || {}),
+      },
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (res.status === 401) {
+      logout(false);
+      throw new Error("登录已失效，请重新登录");
+    }
+    if (!res.ok) {
+      throw new Error((data && (data.detail || data.message)) || ("请求失败 " + res.status));
+    }
+    return data;
+  }
+
+  /* ---------------- 登录 ---------------- */
+  function buildLogin() {
+    if ($("#fin-login")) return;
+    const mask = document.createElement("div");
+    mask.className = "fin-login-mask";
+    mask.id = "fin-login";
+    mask.innerHTML = `
+      <form class="fin-login-card" id="fin-login-form">
+        <h1>财务智能工作台</h1>
+        <p>发票台账 · AI 查账 · 报销核算 · 多设备同步</p>
+        <label>用户名<input id="fin-user" autocomplete="username" required></label>
+        <label>密码<input id="fin-pass" type="password" autocomplete="current-password" required></label>
+        <button type="submit" id="fin-submit">登 录</button>
+        <p class="fin-login-err" id="fin-login-err"></p>
+      </form>`;
+    document.body.append(mask);
+
+    $("#fin-login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("#fin-submit");
+      const err = $("#fin-login-err");
+      err.textContent = "";
+      btn.disabled = true;
+      btn.textContent = "登录中…";
+      try {
+        const data = await api("/api/login", {
+          method: "POST",
+          body: JSON.stringify({
+            username: $("#fin-user").value.trim(),
+            password: $("#fin-pass").value,
+          }),
+        });
+        token = data.token;
+        me = { username: data.username, role: data.role, pages: data.pages };
+        localStorage.setItem(TOKEN_KEY, token);
+        mask.remove();
+        notify(`欢迎回来，${data.username}`);
+        boot();
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "登 录";
+      }
+    });
+  }
+
+  function logout(reload = true) {
+    token = "";
+    me = null;
+    localStorage.removeItem(TOKEN_KEY);
+    if (reload) buildLogin();
+  }
+
+  async function ensureLogin() {
+    if (!token) { buildLogin(); return false; }
+    try {
+      me = await api("/api/me");
+      return true;
+    } catch (e) {
+      buildLogin();
+      return false;
+    }
+  }
+
+  /* ---------------- 财务总览 ---------------- */
+  async function loadOverview() {
+    let data;
+    try {
+      data = await api("/api/overview");
+    } catch (e) {
+      notify("读取概览失败：" + e.message);
+      return;
+    }
+
+    const old = $("#fin-stats");
+    if (old) old.remove();
+
+    const wrap = document.createElement("div");
+    wrap.className = "fin-stats";
+    wrap.id = "fin-stats";
+    wrap.innerHTML = `
+      <div class="fin-stat"><div class="k">发票总金额</div><div class="v">${money(data.total_amount)}</div>
+        <div class="s">共 ${data.total_count} 张</div></div>
+      <div class="fin-stat"><div class="k">本月开票</div><div class="v">${money(data.this_month_amount)}</div>
+        <div class="s">${data.this_month_count} 张</div></div>
+      <div class="fin-stat ${data.missing_seller ? "warn" : ""}"><div class="k">缺销售方</div>
+        <div class="v">${data.missing_seller}</div><div class="s">需要补录</div></div>
+      <div class="fin-stat"><div class="k">最近开票</div>
+        <div class="v" style="font-size:18px">${data.recent && data.recent[0] ? esc(data.recent[0]["开票日期"] || "—") : "—"}</div>
+        <div class="s">${data.recent && data.recent[0] ? esc((data.recent[0]["销售方名称"] || "未识别") + " " + money(data.recent[0]["价税合计"])) : "暂无记录"}</div></div>`;
+
+    const hero = $("#home .hero");
+    if (hero && hero.parentNode) hero.after(wrap);
+    else $("#home") && $("#home").prepend(wrap);
+  }
+
+  /* ---------------- 待办（服务器版） ---------------- */
+  async function loadTodos() {
+    const box = $("#tasks");
+    if (!box) return;
+    let rows = [];
+    try {
+      const data = await api("/api/todos");
+      rows = data.rows || [];
+    } catch (e) {
+      box.innerHTML = `<p class="empty-tasks">待办读取失败：${esc(e.message)}</p>`;
+      return;
+    }
+
+    const done = rows.filter((t) => t.done).length;
+    const countEl = $("#count");
+    const labelEl = $("#progresslabel");
+    const barEl = $("#progress");
+    if (countEl) countEl.textContent = String(Math.max(0, rows.length - done)).padStart(2, "0");
+    if (labelEl) labelEl.textContent = `今日已完成 ${done} / ${rows.length}`;
+    if (barEl) barEl.style.width = (rows.length ? Math.round((done / rows.length) * 100) : 0) + "%";
+
+    box.innerHTML = "";
+    if (!rows.length) {
+      box.innerHTML = '<p class="empty-tasks">今天还没有待办，加一条财务事项吧。</p>';
+      return;
+    }
+
+    rows.forEach((t) => {
+      const row = document.createElement("div");
+      row.className = "todo-item" + (t.done ? " done" : "");
+      row.innerHTML = `
+        <input type="checkbox" ${t.done ? "checked" : ""} aria-label="完成标记">
+        <span class="txt">${esc(t.text)}</span>
+        <button class="del" type="button">删除</button>`;
+      row.querySelector("input").addEventListener("change", async (e) => {
+        try {
+          await api(`/api/todos/${t.id}`, { method: "PATCH", body: JSON.stringify({ done: e.target.checked }) });
+          loadTodos();
+        } catch (ex) { notify(ex.message); }
+      });
+      row.querySelector(".del").addEventListener("click", async () => {
+        try {
+          await api(`/api/todos/${t.id}`, { method: "DELETE" });
+          loadTodos();
+        } catch (ex) { notify(ex.message); }
+      });
+      box.append(row);
+    });
+  }
+
+  function bindTodoForm() {
+    const form = $("#taskform");
+    if (!form) return;
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const input = $("#newtask");
+      const text = input.value.trim();
+      if (!text) return;
+      try {
+        await api("/api/todos", { method: "POST", body: JSON.stringify({ text }) });
+        input.value = "";
+        loadTodos();
+      } catch (ex) { notify(ex.message); }
+    };
+  }
+
+  /* ---------------- 发票台账 ---------------- */
+  let ledgerState = { q: "", missing: false };
+
+  function ledgerPage() {
+    const sec = $("#projects");
+    if (!sec) return;
+    sec.innerHTML = `
+      <div class="fin-head">
+        <div>
+          <h1>发票台账</h1>
+          <p>全部发票记录，可按号码、销售方、购买方搜索</p>
+        </div>
+        <div class="fin-actions">
+          <button type="button" id="fin-bitable-sync">同步到多维表格</button>
+          <button type="button" id="fin-report-push">推送汇总到飞书</button>
+        </div>
+      </div>
+      <div class="fin-toolbar">
+        <input type="search" id="fin-q" placeholder="搜索发票号码 / 销售方 / 购买方…">
+        <button type="button" class="fin-chip" id="fin-missing" aria-pressed="false">只看缺销售方</button>
+        <span class="fin-count" id="fin-count"></span>
+      </div>
+      <div class="fin-tablewrap">
+        <div class="fin-scroll">
+          <table class="fin-table">
+            <thead><tr>
+              <th>开票日期</th><th>发票号码</th><th>销售方</th><th>购买方</th><th style="text-align:right">金额</th>
+            </tr></thead>
+            <tbody id="fin-rows"><tr><td colspan="5" class="fin-empty">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </div>`;
+
+    const q = $("#fin-q");
+    let timer = null;
+    q.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { ledgerState.q = q.value.trim(); renderLedger(); }, 300);
+    });
+    $("#fin-missing").addEventListener("click", (e) => {
+      ledgerState.missing = !ledgerState.missing;
+      e.currentTarget.setAttribute("aria-pressed", String(ledgerState.missing));
+      renderLedger();
+    });
+    $("#fin-bitable-sync").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "同步中…";
+      try {
+        const r = await api("/api/bitable/sync", { method: "POST" });
+        notify(`多维表格：新增 ${r.created} 条，跳过 ${r.skipped} 条`);
+        if (r.errors && r.errors.length) notify(r.errors[0]);
+      } catch (ex) { notify("同步失败：" + ex.message); }
+      finally { btn.disabled = false; btn.textContent = "同步到多维表格"; }
+    });
+    $("#fin-report-push").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "推送中…";
+      try {
+        const r = await api("/api/push/report", { method: "POST" });
+        notify(r.ok ? "已推送到飞书" : ("推送失败：" + r.msg));
+      } catch (ex) { notify("推送失败：" + ex.message); }
+      finally { btn.disabled = false; btn.textContent = "推送汇总到飞书"; }
+    });
+  }
+
+  async function renderLedger() {
+    const tbody = $("#fin-rows");
+    const countEl = $("#fin-count");
+    if (!tbody) return;
+    tbody.innerHTML = '<tr><td colspan="5" class="fin-empty">加载中…</td></tr>';
+    const params = new URLSearchParams({ limit: "300" });
+    if (ledgerState.q) params.set("q", ledgerState.q);
+    if (ledgerState.missing) params.set("missing", "true");
+
+    try {
+      const data = await api("/api/invoices?" + params.toString());
+      if (countEl) countEl.textContent = `共 ${data.count} 条 · ${money(data.total)}`;
+      if (!data.rows.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="fin-empty">没有匹配的发票</td></tr>';
+        return;
+      }
+      tbody.innerHTML = data.rows.map((r) => `
+        <tr>
+          <td>${esc(r["开票日期"] || "—")}</td>
+          <td>${esc(r["发票号码"] || "—")}</td>
+          <td class="${r["销售方名称"] ? "" : "miss"}">${esc(r["销售方名称"] || "（缺失）")}</td>
+          <td>${esc(r["购买方名称"] || "—")}</td>
+          <td class="num">${money(r["价税合计"])}</td>
+        </tr>`).join("");
+    } catch (e) {
+      tbody.innerHTML = `<tr><td colspan="5" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
+    }
+  }
+
+  /* ---------------- AI 财务助手 ---------------- */
+  function assistantPage() {
+    const sec = $("#ideas");
+    if (!sec) return;
+    sec.innerHTML = `
+      <div class="fin-head">
+        <div>
+          <h1>AI 财务助手</h1>
+          <p>用自然语言查台账、算报销余额、做汇总（与飞书机器人共享同一段对话）</p>
+        </div>
+      </div>
+      <div class="fin-chat">
+        <div class="fin-chatlog" id="fin-chatlog"></div>
+        <div class="fin-chatbar">
+          <textarea id="fin-msg" placeholder="例如：库里一共有多少张发票？ / 我报销上限 5000，滴滴还能报多少？"></textarea>
+          <button type="button" id="fin-send">发送</button>
+        </div>
+        <div class="fin-quick">
+          <button type="button" data-q="库里一共有多少张发票？">发票总览</button>
+          <button type="button" data-q="按销售方汇总一下金额">按公司汇总</button>
+          <button type="button" data-q="我报销上限 5000，滴滴还能报多少？">报销核算</button>
+          <button type="button" data-q="你现在用的是哪个大模型？">用什么模型</button>
+        </div>
+      </div>`;
+
+    $("#fin-send").addEventListener("click", sendChat);
+    $("#fin-msg").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendChat(); }
+    });
+    $$(".fin-quick button").forEach((b) => {
+      b.addEventListener("click", () => {
+        $("#fin-msg").value = b.dataset.q;
+        sendChat();
+      });
+    });
+    loadChatHistory();
+  }
+
+  function appendMsg(role, text, tools) {
+    const log = $("#fin-chatlog");
+    if (!log) return;
+    const div = document.createElement("div");
+    div.className = "fin-msg " + (role === "user" ? "user" : "bot");
+    const toolHtml = tools && tools.length
+      ? `<div class="tools">调用工具：${tools.map((t) => esc(t.name)).join("、")}</div>` : "";
+    div.innerHTML = `<div class="who">${role === "user" ? "我" : "AI 助手"}</div>
+      <div class="bubble">${esc(text)}</div>${toolHtml}`;
+    log.append(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  async function loadChatHistory() {
+    try {
+      const data = await api("/api/chat/history?limit=20");
+      const log = $("#fin-chatlog");
+      if (!log) return;
+      log.innerHTML = "";
+      if (!data.rows.length) {
+        appendMsg("assistant", "你好，我是财务助手。可以问我：库里有几张发票、某家公司花了多少、报销额度还剩多少。");
+        return;
+      }
+      data.rows.forEach((m) => appendMsg(m.role === "user" ? "user" : "assistant", m.content));
+    } catch (e) {
+      /* 忽略历史加载失败 */
+    }
+  }
+
+  async function sendChat() {
+    const input = $("#fin-msg");
+    const btn = $("#fin-send");
+    const text = (input.value || "").trim();
+    if (!text) return;
+    input.value = "";
+    appendMsg("user", text);
+    btn.disabled = true;
+    btn.textContent = "思考中…";
+    try {
+      const r = await api("/api/chat", { method: "POST", body: JSON.stringify({ message: text }) });
+      appendMsg("assistant", r.answer, r.tools);
+      if (r.error) notify("模型提示：" + r.error);
+    } catch (e) {
+      appendMsg("assistant", "出错了：" + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "发送";
+    }
+  }
+
+  /* ---------------- 快捷入口 & 顶部工具 ---------------- */
+  function bindShortcuts() {
+    const quick = document.querySelector(".shortcuts");
+    if (!quick) return;
+    quick.innerHTML = `
+      <button class="shortcut stagger" data-fin-go="projects"><span class="symbol">▤</span>发票台账</button>
+      <button class="shortcut stagger" data-fin-go="ideas"><span class="symbol">✦</span>AI 助手</button>
+      <button class="shortcut stagger" id="fin-sync-quick"><span class="symbol">⇅</span>同步多维表格</button>
+      <button class="shortcut stagger" data-fin-go="home"><span class="symbol">▥</span>财务总览</button>`;
+
+    $$("[data-fin-go]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const page = b.dataset.finGo;
+        const tab = document.querySelector(`[data-page="${page}"]`);
+        if (tab) tab.click();
+      });
+    });
+
+    const syncBtn = $("#fin-sync-quick");
+    if (syncBtn) {
+      syncBtn.addEventListener("click", async () => {
+        notify("正在同步多维表格…");
+        try {
+          const r = await api("/api/bitable/sync", { method: "POST" });
+          notify(`同步完成：新增 ${r.created} 条，跳过 ${r.skipped} 条`);
+        } catch (e) { notify("同步失败：" + e.message); }
+      });
+    }
+  }
+
+  function addUserBadge() {
+    const tools = document.querySelector("header .tools");
+    if (!tools || $("#fin-user-badge")) return;
+    const span = document.createElement("span");
+    span.id = "fin-user-badge";
+    span.style.cssText = "font-size:12px;align-self:center;color:#e8cf9b;letter-spacing:1px;cursor:pointer";
+    span.title = "点击退出登录";
+    span.textContent = me ? me.username : "";
+    span.addEventListener("click", () => {
+      if (confirm("确定退出登录？")) logout();
+    });
+    tools.prepend(span);
+  }
+
+  /* ---------------- 启动 ---------------- */
+  async function boot() {
+    if (!(await ensureLogin())) return;
+    addUserBadge();
+    ledgerPage();
+    assistantPage();
+    bindShortcuts();
+    bindTodoForm();
+    await Promise.all([loadOverview(), loadTodos()]);
+    // 侧边返回总览时刷新数据
+    $$('[data-page="home"]').forEach((b) => b.addEventListener("click", () => {
+      loadOverview();
+      loadTodos();
+    }));
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();

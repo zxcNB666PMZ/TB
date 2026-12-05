@@ -336,10 +336,10 @@ if os.path.isdir(FRONTEND_DIR):
 
 @app.get("/")
 def index():
-    index_file = os.path.join(FRONTEND_DIR, "index.html")
-    if os.path.isfile(index_file):
-        return FileResponse(index_file)
-    return RedirectResponse("/app/")
+    # 必须重定向到 /app/，否则 index.html 里的相对路径（./finance.js）会 404
+    if os.path.isdir(FRONTEND_DIR):
+        return RedirectResponse("/app/")
+    return RedirectResponse("/api/docs")
 
 
 if __name__ == "__main__":

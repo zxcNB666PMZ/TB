@@ -24,6 +24,14 @@ import time
 
 import requests
 
+# 自己加载 .env（脚本单独运行时也要能读到配置）
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+except Exception:
+    pass
+
 BASE = "https://open.feishu.cn/open-apis"
 
 # 字段顺序：数据库字段 → 多维表格列名
@@ -133,6 +141,15 @@ def list_records(page_size=500, max_pages=20):
             break
         page_token = data.get("page_token")
     return records
+
+
+def count_records():
+    """只取总数，不拉全量数据（飞书返回的 total 字段）"""
+    url = f"{BASE}/bitable/v1/apps/{app_token()}/tables/{table_id()}/records"
+    resp = requests.get(url, headers=_headers(), params={"page_size": 1}, timeout=20)
+    data = _check(resp.json(), "统计记录")
+    total = data.get("total")
+    return int(total) if total is not None else len(data.get("items", []))
 
 
 # ==========================================
@@ -267,8 +284,8 @@ def self_check():
         return results
 
     try:
-        recs = list_records(page_size=10, max_pages=1)
-        results.append(("读取记录", True, f"表里现有 {len(recs)} 条（只取首页样例）"))
+        n = count_records()
+        results.append(("读取记录", True, f"表里现有 {n} 条记录"))
     except Exception as exc:
         results.append(("读取记录", False, str(exc)[:160]))
 

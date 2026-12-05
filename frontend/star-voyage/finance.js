@@ -233,6 +233,7 @@
           <p>全部发票记录，可按号码、销售方、购买方搜索</p>
         </div>
         <div class="fin-actions">
+          <button type="button" id="fin-add-invoice">＋ 新增发票</button>
           <button type="button" id="fin-bitable-sync">同步到多维表格</button>
           <button type="button" id="fin-report-push">推送汇总到飞书</button>
         </div>
@@ -264,6 +265,8 @@
       e.currentTarget.setAttribute("aria-pressed", String(ledgerState.missing));
       renderLedger();
     });
+    $("#fin-add-invoice").addEventListener("click", openInvoiceDialog);
+
     $("#fin-bitable-sync").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
@@ -314,6 +317,86 @@
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="5" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
     }
+  }
+
+  /* ---------------- 新增发票弹窗 ---------------- */
+  function buildInvoiceDialog() {
+    if ($("#fin-inv-dialog")) return $("#fin-inv-dialog");
+    const dlg = document.createElement("dialog");
+    dlg.id = "fin-inv-dialog";
+    dlg.innerHTML = `
+      <form id="fin-inv-form" method="dialog" style="display:grid;gap:12px">
+        <h2 style="margin:0 0 6px">新增发票</h2>
+        <label>发票号码 *<input id="inv-number" required maxlength="40" placeholder="例如 25117000000123456789"></label>
+        <label>开票日期<input id="inv-date" type="date"></label>
+        <label>销售方名称<input id="inv-seller" maxlength="80" placeholder="例如 滴滴出行科技有限公司"></label>
+        <label>购买方名称<input id="inv-buyer" maxlength="80" value="测试用科技有限公司"></label>
+        <label>价税合计（元）<input id="inv-amount" type="number" step="0.01" min="0" placeholder="例如 123.45"></label>
+        <label>发票类型
+          <select id="inv-type" style="width:100%;padding:10px;border-radius:10px;background:#ffffff12;border:1px solid #e8cf9b44;color:#fff5e8">
+            <option>增值税电子普通发票</option>
+            <option>增值税专用发票</option>
+            <option>火车票</option>
+            <option>出租车票</option>
+            <option>航空运输电子客票行程单</option>
+          </select>
+        </label>
+        <p class="fin-login-err" id="inv-err" style="margin:0"></p>
+        <div class="dialogactions">
+          <button type="button" id="inv-cancel">取消</button>
+          <button type="submit" class="primary" id="inv-save">保存</button>
+        </div>
+      </form>`;
+    document.body.append(dlg);
+
+    $("#inv-cancel").addEventListener("click", () => dlg.close());
+    dlg.addEventListener("click", (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+
+    $("#fin-inv-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("#inv-save");
+      const err = $("#inv-err");
+      err.textContent = "";
+      const payload = {
+        "发票号码": $("#inv-number").value.trim(),
+        "开票日期": $("#inv-date").value || null,
+        "销售方名称": $("#inv-seller").value.trim() || null,
+        "购买方名称": $("#inv-buyer").value.trim() || null,
+        "价税合计": $("#inv-amount").value ? Number($("#inv-amount").value) : null,
+        "发票类型": $("#inv-type").value,
+      };
+      if (!payload["发票号码"]) {
+        err.textContent = "发票号码必填";
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "保存中…";
+      try {
+        await api("/api/invoices", { method: "POST", body: JSON.stringify(payload) });
+        dlg.close();
+        notify(`已新增发票 ${payload["发票号码"]}`);
+        renderLedger();
+        loadOverview();
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "保存";
+      }
+    });
+    return dlg;
+  }
+
+  function openInvoiceDialog() {
+    const dlg = buildInvoiceDialog();
+    $("#fin-inv-form").reset();
+    $("#inv-buyer").value = "测试用科技有限公司";
+    $("#inv-date").value = new Date().toISOString().slice(0, 10);
+    $("#inv-err").textContent = "";
+    dlg.showModal();
+    setTimeout(() => $("#inv-number").focus(), 50);
   }
 
   /* ---------------- AI 财务助手 ---------------- */

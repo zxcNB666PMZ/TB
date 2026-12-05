@@ -207,6 +207,33 @@ def chat(payload: dict, user=Depends(current_user)):
     }
 
 
+@app.post("/api/invoices")
+def create_invoice(payload: dict, user=Depends(current_user)):
+    """网页手工新增一条发票（字段会做清洗和校验）"""
+    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+        raise HTTPException(status_code=403, detail="没有录入权限")
+
+    number = (payload.get("发票号码") or "").strip()
+    if not number:
+        raise HTTPException(status_code=400, detail="发票号码不能为空")
+
+    record = {
+        "发票号码": number,
+        "开票日期": payload.get("开票日期"),
+        "购买方名称": payload.get("购买方名称"),
+        "销售方名称": payload.get("销售方名称"),
+        "价税合计": payload.get("价税合计"),
+        "发票类型": payload.get("发票类型") or "增值税电子普通发票",
+        "文件名": payload.get("文件名") or f"{number}.pdf",
+    }
+    try:
+        n = db.upsert_invoices([record])
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    return {"ok": n > 0, "upserted": n, "number": number}
+
+
 @app.get("/api/chat/history")
 def chat_history(limit: int = Query(default=30, ge=1, le=200), user=Depends(current_user)):
     try:

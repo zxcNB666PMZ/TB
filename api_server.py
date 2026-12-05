@@ -1,17 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-财务数据 API（给 Streamlit Cloud 等外部客户端用）
+财务 AI 工作台 API（供「星旅工作台」改造后的前端调用）
 
-设计原则：
-  - 数据库只监听本机 127.0.0.1，公网只暴露这个 API 的 8502 端口
-  - 所有请求必须带 X-API-Key 头
-  - 只提供必要的读写接口
+设计：
+  - 一个进程同时提供 API 和静态前端（省掉 Nginx）
+  - 登录用用户名密码换 token，token 用 HMAC 签名，不需要存库
+  - 数据全部来自 PostgreSQL，前端换设备也能看到同一份数据
+  - AI 对话复用 agent.py，和网页/飞书共享同一段对话记忆
 
-启动：systemctl start finance-api
-自测：curl -H "X-API-Key: 你的key" http://127.0.0.1:8502/health
+启动：
+  .venv/bin/python -m uvicorn api_server:app --host 0.0.0.0 --port 8000
+  或 systemctl start finance-api
 """
 
+import base64
+import hashlib
+import hmac
 import os
+import time
 
 from dotenv import load_dotenv
 
@@ -19,98 +25,324 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi.responses import FileResponse, RedirectResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
 
+import agent  # noqa: E402
+import bitable  # noqa: E402
 import db  # noqa: E402
+import llm  # noqa: E402
+import permissions  # noqa: E402
+import push  # noqa: E402
 
-API_KEY = (os.getenv("API_KEY") or "").strip()
-if not API_KEY:
-    raise SystemExit("缺少 API_KEY，请先写入 .env")
+# ==========================================
+# 认证
+# ==========================================
+_secret_src = "|".join(
+    [
+        os.getenv("API_SECRET", ""),
+        os.getenv("PGPASSWORD", ""),
+        os.getenv("DEEPSEEK_API_KEY", ""),
+    ]
+)
+SECRET = hashlib.sha256(_secret_src.encode("utf-8")).hexdigest().encode("utf-8")
+TOKEN_TTL = 7 * 24 * 3600  # 7 天
 
-app = FastAPI(title="Finance Data API", version="1.0", docs_url=None, redoc_url=None)
+
+def make_token(username, role):
+    exp = int(time.time()) + TOKEN_TTL
+    payload = f"{username}|{role}|{exp}"
+    sig = hmac.new(SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    raw = f"{payload}|{sig}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
-def auth(x_api_key: str = Header(default="")):
-    if x_api_key != API_KEY:
-        raise HTTPException(status_code=401, detail="invalid api key")
-    return True
-
-
-@app.get("/health")
-def health(_: bool = Depends(auth)):
+def parse_token(token):
+    if not token:
+        return None
     try:
-        rows = db.all_invoices()
-        return {"ok": True, "invoices": len(rows)}
+        raw = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        username, role, exp, sig = raw.rsplit("|", 3)
+    except Exception:
+        return None
+    payload = f"{username}|{role}|{exp}"
+    expect = hmac.new(SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    if not hmac.compare_digest(sig, expect):
+        return None
+    if int(exp) < time.time():
+        return None
+    return {"username": username, "role": permissions.normalize_role(role)}
+
+
+def current_user(authorization: str = Header(default="")):
+    token = (authorization or "").replace("Bearer ", "").strip()
+    info = parse_token(token)
+    if not info:
+        raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+    return info
+
+
+# ==========================================
+# 应用
+# ==========================================
+app = FastAPI(title="财务 AI 工作台", version="2.0", docs_url="/api/docs", redoc_url=None)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+def health():
+    try:
+        stats = db.invoice_overview_stats()
+        return {
+            "ok": True,
+            "invoices": stats["total_count"],
+            "amount": stats["total_amount"],
+            "model": llm.describe(),
+            "bitable": bitable.is_configured(),
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
 
-@app.get("/invoices")
-def invoices(supplier: str = Query(default=""), _: bool = Depends(auth)):
-    """按公司名查询（购买方/销售方模糊匹配）"""
-    supplier = supplier.strip()
-    if not supplier:
-        raise HTTPException(status_code=400, detail="supplier required")
-    try:
-        rows, samples = db.query_invoices(supplier)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-    total = sum(float(r.get("价税合计") or 0) for r in rows)
-    return {"count": len(rows), "total": round(total, 2), "rows": rows, "samples": samples}
-
-
-@app.get("/invoices/all")
-def all_invoices(limit: int = Query(default=500, ge=1, le=5000), _: bool = Depends(auth)):
-    try:
-        rows = db.all_invoices()
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-    rows = rows[:limit]
-    total = sum(float(r.get("价税合计") or 0) for r in rows)
-    return {"count": len(rows), "total": round(total, 2), "rows": rows}
-
-
-@app.post("/login")
-def login(payload: dict, _: bool = Depends(auth)):
-    """校验账号密码（供云端登录）"""
+@app.post("/api/login")
+def login(payload: dict):
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
     if not username or not password:
-        raise HTTPException(status_code=400, detail="username/password required")
+        raise HTTPException(status_code=400, detail="请填写用户名和密码")
+
+    user, _upgraded = db.verify_login(username, password)
+    if not user:
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    role = permissions.normalize_role(user.get("role"))
+    return {
+        "ok": True,
+        "token": make_token(user["username"], role),
+        "username": user["username"],
+        "role": role,
+        "pages": [p.split(" ", 1)[-1] for p in permissions.allowed_pages(role)],
+    }
+
+
+@app.get("/api/me")
+def me(user=Depends(current_user)):
+    return {
+        "username": user["username"],
+        "role": user["role"],
+        "pages": [p.split(" ", 1)[-1] for p in permissions.allowed_pages(user["role"])],
+    }
+
+
+# ==========================================
+# 财务数据
+# ==========================================
+@app.get("/api/overview")
+def overview(user=Depends(current_user)):
     try:
-        user = db.find_user(username)
+        return db.invoice_overview_stats()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
-    if not user or str(user.get("password")) != str(password):
-        return {"ok": False}
-    return {"ok": True, "username": user.get("username"), "role": user.get("role")}
 
 
-@app.post("/invoices/upsert")
-def upsert(payload: dict, _: bool = Depends(auth)):
-    """批量写入/更新发票（按发票号码去重）"""
-    records = payload.get("records") or []
-    if not isinstance(records, list) or not records:
-        raise HTTPException(status_code=400, detail="records required")
+@app.get("/api/invoices")
+def invoices(
+    q: str = Query(default=""),
+    limit: int = Query(default=200, ge=1, le=1000),
+    missing: bool = Query(default=False),
+    user=Depends(current_user),
+):
     try:
-        n = db.upsert_invoices(records)
+        rows = db.search_invoices(keyword=q, limit=limit, only_missing=missing)
+        return {
+            "count": len(rows),
+            "total": round(sum(r.get("价税合计") or 0 for r in rows), 2),
+            "rows": rows,
+        }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
-    return {"ok": True, "upserted": n}
 
 
-@app.post("/transactions/insert")
-def insert_tx(payload: dict, _: bool = Depends(auth)):
-    records = payload.get("records") or []
-    if not isinstance(records, list) or not records:
-        raise HTTPException(status_code=400, detail="records required")
+@app.get("/api/suppliers")
+def suppliers(q: str = Query(default=""), user=Depends(current_user)):
+    """按销售方汇总（用于图表）"""
     try:
-        n = db.insert_transactions(records)
+        rows = db.search_invoices(keyword=q, limit=1000)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
-    return {"ok": True, "inserted": n}
+
+    agg = {}
+    for r in rows:
+        key = r.get("销售方名称") or "（未识别销售方）"
+        item = agg.setdefault(key, {"name": key, "count": 0, "amount": 0.0})
+        item["count"] += 1
+        item["amount"] += r.get("价税合计") or 0
+    data = sorted(agg.values(), key=lambda x: -x["amount"])
+    return {"rows": data[:20]}
+
+
+@app.post("/api/chat")
+def chat(payload: dict, user=Depends(current_user)):
+    message = (payload.get("message") or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="消息不能为空")
+
+    conv_key = f"user:{user['username']}"
+    try:
+        outcome = agent.run(conv_key, message, channel="web")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    return {
+        "answer": outcome["answer"],
+        "tools": [{"name": t["name"], "args": t["args"]} for t in outcome["tools"]],
+        "error": outcome["error"],
+    }
+
+
+@app.get("/api/chat/history")
+def chat_history(limit: int = Query(default=30, ge=1, le=200), user=Depends(current_user)):
+    try:
+        rows = db.chat_history(f"user:{user['username']}", limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    out = []
+    for r in rows:
+        created = r.get("created_at")
+        out.append(
+            {
+                "role": r["role"],
+                "content": r["content"],
+                "channel": r.get("channel"),
+                "time": created.isoformat() if hasattr(created, "isoformat") else str(created or ""),
+            }
+        )
+    return {"rows": out}
+
+
+# ==========================================
+# 待办
+# ==========================================
+@app.get("/api/todos")
+def todos(user=Depends(current_user)):
+    try:
+        return {"rows": db.list_todos(user["username"])}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/todos")
+def add_todo(payload: dict, user=Depends(current_user)):
+    row = db.add_todo(user["username"], payload.get("text"), payload.get("tag"))
+    if not row:
+        raise HTTPException(status_code=400, detail="内容不能为空")
+    return {"ok": True, "row": row}
+
+
+@app.patch("/api/todos/{todo_id}")
+def patch_todo(todo_id: int, payload: dict, user=Depends(current_user)):
+    ok = db.update_todo(
+        user["username"], todo_id, done=payload.get("done"), text=payload.get("text")
+    )
+    return {"ok": ok}
+
+
+@app.delete("/api/todos/{todo_id}")
+def remove_todo(todo_id: int, user=Depends(current_user)):
+    return {"ok": db.delete_todo(user["username"], todo_id)}
+
+
+# ==========================================
+# 手记
+# ==========================================
+@app.get("/api/notes")
+def notes(user=Depends(current_user)):
+    try:
+        return {"rows": db.list_notes(user["username"])}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/notes")
+def add_note(payload: dict, user=Depends(current_user)):
+    row = db.add_note(user["username"], payload.get("title"), payload.get("body"))
+    if not row:
+        raise HTTPException(status_code=400, detail="标题不能为空")
+    return {"ok": True, "row": row}
+
+
+@app.delete("/api/notes/{note_id}")
+def remove_note(note_id: int, user=Depends(current_user)):
+    return {"ok": db.delete_note(user["username"], note_id)}
+
+
+# ==========================================
+# 飞书多维表格
+# ==========================================
+@app.get("/api/bitable/status")
+def bitable_status(user=Depends(current_user)):
+    if not bitable.is_configured():
+        return {"configured": False}
+    try:
+        return {
+            "configured": True,
+            "records": bitable.count_records(),
+            "table": bitable.describe(),
+        }
+    except Exception as exc:
+        return {"configured": True, "error": str(exc)}
+
+
+@app.post("/api/bitable/sync")
+def bitable_sync(user=Depends(current_user)):
+    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+        raise HTTPException(status_code=403, detail="没有同步权限")
+    try:
+        created, skipped, errors = bitable.sync_all(only_missing=True)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    if errors:
+        push.send_alert("多维表格同步失败", "\n".join(errors)[:500])
+    return {"created": created, "skipped": skipped, "errors": errors}
+
+
+@app.post("/api/push/report")
+def push_report(user=Depends(current_user)):
+    ok, msg = push.send_summary()
+    return {"ok": ok, "msg": msg}
+
+
+# ==========================================
+# 静态前端（星旅工作台改造成的财务工作台）
+# ==========================================
+FRONTEND_CANDIDATES = [
+    os.path.join(BASE_DIR, "frontend", "star-voyage"),
+    os.path.join(BASE_DIR, "frontend"),
+]
+FRONTEND_DIR = next(
+    (p for p in FRONTEND_CANDIDATES if os.path.isfile(os.path.join(p, "index.html"))),
+    FRONTEND_CANDIDATES[-1],
+)
+if os.path.isdir(FRONTEND_DIR):
+    app.mount("/app", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+
+
+@app.get("/")
+def index():
+    index_file = os.path.join(FRONTEND_DIR, "index.html")
+    if os.path.isfile(index_file):
+        return FileResponse(index_file)
+    return RedirectResponse("/app/")
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8502, log_level="info")
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")

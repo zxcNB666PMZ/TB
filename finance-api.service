@@ -1,0 +1,18 @@
+[Unit]
+Description=Finance Workbench API (FastAPI + 星旅财务工作台前端)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/finance-ai
+Environment="PYTHONUNBUFFERED=1"
+EnvironmentFile=-/opt/finance-ai/.env
+ExecStart=/opt/finance-ai/.venv/bin/python -m uvicorn api_server:app --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

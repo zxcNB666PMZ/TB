@@ -533,6 +533,207 @@ def insert_transactions(records):
 
 
 # ==========================================
+# 工作台：待办 / 手记（多设备共享）
+# ==========================================
+_workspace_ready = False
+
+
+def ensure_workspace_schema():
+    """建待办表和手记表（可重复执行）"""
+    global _workspace_ready
+    if _workspace_ready:
+        return
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS todos (
+                id BIGSERIAL PRIMARY KEY,
+                username TEXT NOT NULL,
+                text TEXT NOT NULL,
+                done BOOLEAN NOT NULL DEFAULT FALSE,
+                tag TEXT,
+                created_at TIMESTAMPTZ DEFAULT now(),
+                updated_at TIMESTAMPTZ DEFAULT now()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_todos_user ON todos (username, id DESC)"
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS notes (
+                id BIGSERIAL PRIMARY KEY,
+                username TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT,
+                created_at TIMESTAMPTZ DEFAULT now(),
+                updated_at TIMESTAMPTZ DEFAULT now()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notes_user ON notes (username, id DESC)"
+        )
+    _workspace_ready = True
+
+
+def list_todos(username):
+    ensure_workspace_schema()
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "SELECT id, text, done, tag, created_at FROM todos "
+            "WHERE username = %s ORDER BY done ASC, id DESC",
+            (username,),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    for r in rows:
+        if r.get("created_at"):
+            r["created_at"] = r["created_at"].isoformat()
+    return rows
+
+
+def add_todo(username, text, tag=None):
+    ensure_workspace_schema()
+    text = (text or "").strip()
+    if not text:
+        return None
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "INSERT INTO todos (username, text, tag) VALUES (%s, %s, %s) "
+            "RETURNING id, text, done, tag",
+            (username, text[:200], tag),
+        )
+        return dict(cur.fetchone())
+
+
+def update_todo(username, todo_id, done=None, text=None):
+    ensure_workspace_schema()
+    sets, values = [], []
+    if done is not None:
+        sets.append("done = %s")
+        values.append(bool(done))
+    if text is not None:
+        sets.append("text = %s")
+        values.append(str(text).strip()[:200])
+    if not sets:
+        return False
+    sets.append("updated_at = now()")
+    values.extend([todo_id, username])
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE todos SET " + ", ".join(sets) + " WHERE id = %s AND username = %s",
+            values,
+        )
+        return cur.rowcount > 0
+
+
+def delete_todo(username, todo_id):
+    ensure_workspace_schema()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM todos WHERE id = %s AND username = %s", (todo_id, username))
+        return cur.rowcount > 0
+
+
+def list_notes(username):
+    ensure_workspace_schema()
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "SELECT id, title, body, created_at FROM notes "
+            "WHERE username = %s ORDER BY id DESC",
+            (username,),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    for r in rows:
+        if r.get("created_at"):
+            r["created_at"] = r["created_at"].isoformat()
+    return rows
+
+
+def add_note(username, title, body=""):
+    ensure_workspace_schema()
+    title = (title or "").strip()
+    if not title:
+        return None
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            "INSERT INTO notes (username, title, body) VALUES (%s, %s, %s) "
+            "RETURNING id, title, body",
+            (username, title[:120], (body or "")[:4000]),
+        )
+        return dict(cur.fetchone())
+
+
+def delete_note(username, note_id):
+    ensure_workspace_schema()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM notes WHERE id = %s AND username = %s", (note_id, username))
+        return cur.rowcount > 0
+
+
+def invoice_overview_stats():
+    """财务总览：总额、张数、缺销售方、本月、最近 5 条"""
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT
+              count(*) AS total_count,
+              coalesce(sum("价税合计"), 0) AS total_amount,
+              count(*) FILTER (WHERE "销售方名称" IS NULL OR trim("销售方名称") = '') AS missing_seller,
+              count(*) FILTER (WHERE "开票日期" >= date_trunc('month', current_date)) AS this_month_count,
+              coalesce(sum("价税合计") FILTER (
+                WHERE "开票日期" >= date_trunc('month', current_date)
+              ), 0) AS this_month_amount
+            FROM invoices
+            """
+        )
+        stats = dict(cur.fetchone())
+        cur.execute(
+            'SELECT "发票号码","开票日期","销售方名称","价税合计" FROM invoices '
+            'ORDER BY "开票日期" DESC NULLS LAST, id DESC LIMIT 5'
+        )
+        stats["recent"] = [dict(r) for r in cur.fetchall()]
+
+    stats["total_amount"] = float(stats.get("total_amount") or 0)
+    stats["this_month_amount"] = float(stats.get("this_month_amount") or 0)
+    stats["total_count"] = int(stats.get("total_count") or 0)
+    stats["missing_seller"] = int(stats.get("missing_seller") or 0)
+    stats["this_month_count"] = int(stats.get("this_month_count") or 0)
+    for r in stats["recent"]:
+        if r.get("开票日期"):
+            r["开票日期"] = str(r["开票日期"])
+        r["价税合计"] = float(r.get("价税合计") or 0)
+    return stats
+
+
+def search_invoices(keyword="", limit=200, only_missing=False):
+    """台账列表：关键词模糊搜索，可只看缺销售方的"""
+    kw = (keyword or "").strip()
+    sql = (
+        'SELECT id,"发票号码","开票日期","购买方名称","销售方名称","价税合计","发票类型" '
+        "FROM invoices WHERE 1=1"
+    )
+    params = []
+    if kw:
+        pattern = "%" + _like_escape(kw) + "%"
+        sql += ' AND ("发票号码" ILIKE %s OR "销售方名称" ILIKE %s OR "购买方名称" ILIKE %s)'
+        params += [pattern, pattern, pattern]
+    if only_missing:
+        sql += " AND (\"销售方名称\" IS NULL OR trim(\"销售方名称\") = '')"
+    sql += ' ORDER BY "开票日期" DESC NULLS LAST, id DESC LIMIT %s'
+    params.append(max(1, min(int(limit or 200), 1000)))
+
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(sql, params)
+        rows = [dict(r) for r in cur.fetchall()]
+    for r in rows:
+        if r.get("开票日期"):
+            r["开票日期"] = str(r["开票日期"])
+        r["价税合计"] = float(r.get("价税合计") or 0)
+    return rows
+
+
+# ==========================================
 # 健康检查
 # ==========================================
 def ping():

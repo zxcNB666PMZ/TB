@@ -1,4 +1,6 @@
 streamlit
+fastapi
+uvicorn
 openai
 zhipuai
 python-dotenv

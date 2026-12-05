@@ -30,6 +30,16 @@ SYSTEM_PROMPT = (
     "5) 需要四则运算时调用 calculator，不要心算。"
     "6) 回答口语化、适合手机阅读；金额保留两位小数；不要罗列无关字段。"
     "7) 不要把“发票”“总额”这类通用词当公司名去查。"
+    "8) 【关键】任何涉及数量、金额、合计、汇总的问题，都必须重新调用工具获取最新数据；"
+    "历史对话里出现过的数字一律视为过期，禁止直接沿用，也禁止说“还是多少多少”。"
+)
+
+# 需要实时数据的问题特征（用于强制调用工具，避免模型沿用历史数字）
+import re as _re
+
+_LIVE_DATA_PATTERN = _re.compile(
+    r"多少|几张|几个|几笔|总数|总量|总和|合计|总额|总金额|金额|汇总|统计|排名|最多|最少|报销|"
+    r"一共|共有|覆盖|本月|今天|最近"
 )
 
 # ==========================================
@@ -374,10 +384,26 @@ def run(conversation_key, user_text, channel="web", max_steps=5,
 
     answer = None
     error = None
+    tool_used = False
+    # 问的是实时数据（数量/金额/汇总）却没调工具时，强制它查一次库
+    needs_live = bool(_LIVE_DATA_PATTERN.search(user_text or ""))
 
-    for _ in range(max_steps):
+    for step in range(max_steps):
+        force_tool = needs_live and not tool_used and step == 0
         try:
-            reply = llm.chat(messages, tools=tools, tool_choice="auto", temperature=0.3)
+            try:
+                reply = llm.chat(
+                    messages,
+                    tools=tools,
+                    tool_choice="required" if force_tool else "auto",
+                    temperature=0.3,
+                )
+            except llm.LLMError:
+                if force_tool:
+                    # 某些模型不支持 tool_choice=required，退回 auto
+                    reply = llm.chat(messages, tools=tools, tool_choice="auto", temperature=0.3)
+                else:
+                    raise
         except llm.LLMError as exc:
             error = str(exc)
             answer = f"模型调用失败：{error}"
@@ -390,6 +416,8 @@ def run(conversation_key, user_text, channel="web", max_steps=5,
         if not reply.tool_calls:
             answer = reply.content.strip() or "我没有得到有效结果，换个说法再问我一次？"
             break
+
+        tool_used = True
 
         messages.append(
             {

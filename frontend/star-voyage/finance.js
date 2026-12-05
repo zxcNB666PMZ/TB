@@ -233,11 +233,13 @@
           <p>全部发票记录，可按号码、销售方、购买方搜索</p>
         </div>
         <div class="fin-actions">
+          <button type="button" id="fin-upload-pdf">📄 上传 PDF 识别</button>
           <button type="button" id="fin-add-invoice">＋ 新增发票</button>
           <button type="button" id="fin-export-invoice">导出台账 CSV</button>
           <button type="button" id="fin-bitable-sync">同步到多维表格</button>
           <button type="button" id="fin-report-push">推送汇总到飞书</button>
         </div>
+        <input type="file" id="fin-pdf-input" accept=".pdf" multiple hidden>
       </div>
       <div class="fin-toolbar">
         <input type="search" id="fin-q" placeholder="搜索发票号码 / 销售方 / 购买方…">
@@ -267,6 +269,39 @@
       renderLedger();
     });
     $("#fin-add-invoice").addEventListener("click", openInvoiceDialog);
+
+    // ---- PDF 批量识别 ----
+    const pdfInput = $("#fin-pdf-input");
+    const pdfBtn = $("#fin-upload-pdf");
+    if (pdfBtn && pdfInput) {
+      pdfBtn.addEventListener("click", () => pdfInput.click());
+      pdfInput.addEventListener("change", async () => {
+        const files = [...pdfInput.files];
+        if (!files.length) return;
+        pdfBtn.disabled = true;
+        pdfBtn.textContent = "识别中…";
+        notify(`正在识别 ${files.length} 个 PDF，请稍候…`);
+        try {
+          const fd = new FormData();
+          files.forEach((f) => fd.append("files", f));
+          const res = await fetch("/api/invoices/extract", {
+            method: "POST",
+            headers: token ? { Authorization: "Bearer " + token } : {},
+            body: fd,
+          });
+          const data = await res.json();
+          if (res.status === 401) { logout(); return; }
+          if (!res.ok) throw new Error(data.detail || ("请求失败 " + res.status));
+          openImportDialog(data);
+        } catch (ex) {
+          notify("识别失败：" + ex.message);
+        } finally {
+          pdfBtn.disabled = false;
+          pdfBtn.textContent = "📄 上传 PDF 识别";
+          pdfInput.value = "";
+        }
+      });
+    }
 
     $("#fin-export-invoice").addEventListener("click", () => {
       const rows = ledgerState.rows || [];
@@ -337,6 +372,87 @@
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="5" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
     }
+  }
+
+  /* ---------------- PDF 识别结果确认弹窗 ---------------- */
+  function openImportDialog(data) {
+    const results = (data && data.results) || [];
+    const okCount = (data && data.ok_count) || 0;
+
+    const old = $("#fin-import-dialog");
+    if (old) old.remove();
+
+    const dlg = document.createElement("dialog");
+    dlg.id = "fin-import-dialog";
+    dlg.style.cssText = "max-width:min(1000px,94vw);width:100%;padding:22px;border-radius:20px;border:1px solid var(--line);background:var(--panel);color:var(--ink)";
+    dlg.innerHTML = `
+      <h2 style="margin:0 0 6px">识别结果</h2>
+      <p style="margin:0 0 14px;font-size:13px;opacity:.8">
+        共 ${results.length} 个文件，成功识别 <b>${okCount}</b> 个${results.length - okCount ? `，失败 <b>${results.length - okCount}</b> 个` : ""}
+        —— 勾选后点「确认入库」，相同发票号码会自动更新
+      </p>
+      <div style="max-height:52vh;overflow:auto;border:1px solid var(--line);border-radius:14px">
+        <table class="fin-table" style="width:100%">
+          <thead><tr>
+            <th style="width:36px"></th><th>文件</th><th>发票号码</th><th>日期</th><th>销售方</th>
+            <th style="text-align:right">金额</th><th>问题</th>
+          </tr></thead>
+          <tbody>
+            ${results
+              .map((r, i) => {
+                if (r.error) {
+                  return `<tr><td></td><td>${esc(r.file)}</td>
+                    <td colspan="5" class="miss">❌ ${esc(r.error)}</td></tr>`;
+                }
+                const rec = r.record || {};
+                const problems = (r.problems || []).join("；");
+                return `<tr>
+                  <td><input type="checkbox" data-idx="${i}" ${rec["发票号码"] ? "checked" : ""} ${rec["发票号码"] ? "" : "disabled"}></td>
+                  <td>${esc(r.file)}</td>
+                  <td>${esc(rec["发票号码"] || "—")}</td>
+                  <td>${esc(rec["开票日期"] || "—")}</td>
+                  <td class="${rec["销售方名称"] ? "" : "miss"}">${esc(rec["销售方名称"] || "（缺）")}</td>
+                  <td class="num">${money(rec["价税合计"])}</td>
+                  <td class="${problems ? "miss" : ""}">${esc(problems || "正常")}</td>
+                </tr>`;
+              })
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+      <div class="dialogactions" style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px">
+        <button type="button" id="import-cancel">取消</button>
+        <button type="button" class="primary" id="import-confirm">确认入库</button>
+      </div>`;
+    document.body.append(dlg);
+
+    $("#import-cancel").addEventListener("click", () => dlg.close());
+
+    $("#import-confirm").addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const picked = [...dlg.querySelectorAll('input[type="checkbox"][data-idx]:checked')]
+        .map((cb) => results[Number(cb.dataset.idx)].record)
+        .filter(Boolean);
+      if (!picked.length) { notify("没有勾选任何记录"); return; }
+
+      btn.disabled = true;
+      btn.textContent = "入库中…";
+      try {
+        const r2 = await api("/api/invoices/batch", {
+          method: "POST",
+          body: JSON.stringify({ records: picked }),
+        });
+        notify(`已入库 ${r2.upserted} 条${r2.skipped ? `，跳过 ${r2.skipped} 条` : ""}`);
+        dlg.close();
+        renderLedger();
+        loadOverview();
+      } catch (ex) {
+        notify("入库失败：" + ex.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "确认入库";
+      }
+    });
   }
 
   /* ---------------- 新增发票弹窗 ---------------- */
@@ -737,6 +853,228 @@
     }
   }
 
+  /* ---------------- 图表（销售方 + 按月） ---------------- */
+  async function loadCharts() {
+    const host = $("#home");
+    if (!host) return;
+    let sup = { rows: [] };
+    let mon = { rows: [] };
+    try {
+      [sup, mon] = await Promise.all([api("/api/suppliers"), api("/api/charts/monthly")]);
+    } catch (e) {
+      return;
+    }
+
+    const old = $("#fin-charts");
+    if (old) old.remove();
+
+    const supRows = (sup.rows || []).slice(0, 8);
+    const maxSup = Math.max(1, ...supRows.map((r) => r.amount));
+    const supHtml = supRows.length
+      ? supRows
+          .map(
+            (r) => `<div class="bar-row">
+              <div class="bar-label" title="${esc(r.name)}">${esc(r.name)}</div>
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.round((r.amount / maxSup) * 100)}%"></div></div>
+              <div class="bar-val">${money(r.amount)}</div>
+            </div>`
+          )
+          .join("")
+      : '<div class="fin-empty">暂无数据</div>';
+
+    const monRows = (mon.rows || []).slice(-8);
+    const maxMon = Math.max(1, ...monRows.map((r) => r.amount));
+    const monHtml = monRows.length
+      ? monRows
+          .map(
+            (r) => `<div class="bar-row">
+              <div class="bar-label">${esc(r.month)}</div>
+              <div class="bar-track"><div class="bar-fill" style="width:${Math.round((r.amount / maxMon) * 100)}%"></div></div>
+              <div class="bar-val">${money(r.amount)}</div>
+            </div>`
+          )
+          .join("")
+      : '<div class="fin-empty">暂无数据</div>';
+
+    const box = document.createElement("div");
+    box.className = "fin-charts";
+    box.id = "fin-charts";
+    box.innerHTML = `
+      <div class="fin-chart"><h3>销售方金额 Top 8</h3>${supHtml}</div>
+      <div class="fin-chart"><h3>按月开票金额</h3>${monHtml}</div>`;
+
+    const stats = $("#fin-stats");
+    if (stats && stats.parentNode) stats.after(box);
+    else host.prepend(box);
+  }
+
+  /* ---------------- 用户与权限 ---------------- */
+  function isAdmin() {
+    return me && me.role === "管理员";
+  }
+
+  async function usersPage() {
+    const sec = $("#users");
+    if (!sec || !isAdmin()) return;
+
+    sec.innerHTML = `
+      <div class="fin-head">
+        <div>
+          <h1>用户与权限</h1>
+          <p>建号、改角色、重置密码、绑定飞书（仅管理员可见）</p>
+        </div>
+      </div>
+      <form class="fin-userform" id="fin-newuser">
+        <label>用户名<input id="nu-name" required maxlength="30" placeholder="例如 zhangsan"></label>
+        <label>初始密码<input id="nu-pwd" type="password" required minlength="6" placeholder="至少 6 位"></label>
+        <label>角色<select id="nu-role">
+          <option value="查看者">查看者（只读看板）</option>
+          <option value="财务专员">财务专员（业务全流程）</option>
+          <option value="管理员">管理员（含用户管理）</option>
+        </select></label>
+        <button type="submit">创建账号</button>
+        <button type="button" id="nu-refresh">刷新</button>
+      </form>
+      <div class="fin-tablewrap">
+        <div class="fin-scroll" style="max-height:60vh">
+          <table class="fin-table">
+            <thead><tr><th>用户名</th><th>角色</th><th>飞书绑定</th><th>操作</th></tr></thead>
+            <tbody id="fin-userrows"><tr><td colspan="4" class="fin-empty">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </div>`;
+
+    $("#nu-refresh").addEventListener("click", () => loadUsers());
+    $("#fin-newuser").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const r = await api("/api/users", {
+          method: "POST",
+          body: JSON.stringify({
+            username: $("#nu-name").value.trim(),
+            password: $("#nu-pwd").value,
+            role: $("#nu-role").value,
+          }),
+        });
+        notify(r.msg || "已创建");
+        $("#fin-newuser").reset();
+        loadUsers();
+      } catch (ex) {
+        notify("创建失败：" + ex.message);
+      }
+    });
+
+    loadUsers();
+  }
+
+  async function loadUsers() {
+    const tbody = $("#fin-userrows");
+    if (!tbody) return;
+    let data;
+    try {
+      data = await api("/api/users");
+    } catch (e) {
+      tbody.innerHTML = `<tr><td colspan="4" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = (data.rows || [])
+      .map(
+        (u) => `<tr>
+          <td>${esc(u.username)}${u.username === (me && me.username) ? "（我）" : ""}</td>
+          <td>${esc(u.role)}</td>
+          <td class="${u.feishu ? "" : "miss"}">${u.feishu ? esc(u.feishu.slice(0, 14)) + "…" : "未绑定"}</td>
+          <td><div class="fin-user-actions">
+            <button type="button" data-act="role" data-user="${esc(u.username)}" data-role="${esc(u.role)}">改角色</button>
+            <button type="button" data-act="pwd" data-user="${esc(u.username)}">重置密码</button>
+            <button type="button" data-act="feishu" data-user="${esc(u.username)}">绑定飞书</button>
+            <button type="button" class="danger" data-act="del" data-user="${esc(u.username)}">删除</button>
+          </div></td>
+        </tr>`
+      )
+      .join("");
+
+    tbody.querySelectorAll("button[data-act]").forEach((btn) => {
+      btn.addEventListener("click", () => handleUserAction(btn.dataset.act, btn.dataset.user, btn.dataset.role));
+    });
+  }
+
+  async function handleUserAction(act, username, currentRole) {
+    if (act === "role") {
+      const roles = ["管理员", "财务专员", "查看者"];
+      const next = prompt(`把「${username}」的角色改成：\n1) 管理员  2) 财务专员  3) 查看者\n当前：${currentRole}`, String(roles.indexOf(currentRole) + 1 || 3));
+      if (!next) return;
+      const idx = parseInt(next, 10) - 1;
+      if (idx < 0 || idx > 2) { notify("请输入 1-3"); return; }
+      try {
+        await api("/api/users/" + encodeURIComponent(username), {
+          method: "PATCH",
+          body: JSON.stringify({ role: roles[idx] }),
+        });
+        notify(`已把 ${username} 改为 ${roles[idx]}`);
+        loadUsers();
+      } catch (ex) { notify("修改失败：" + ex.message); }
+      return;
+    }
+
+    if (act === "pwd") {
+      const pwd = prompt(`给「${username}」设置新密码（至少 6 位）：`);
+      if (!pwd) return;
+      try {
+        await api("/api/users/" + encodeURIComponent(username), {
+          method: "PATCH",
+          body: JSON.stringify({ password: pwd }),
+        });
+        notify("密码已重置");
+      } catch (ex) { notify("重置失败：" + ex.message); }
+      return;
+    }
+
+    if (act === "feishu") {
+      const oid = prompt("输入该用户的飞书 open_id（留空表示解绑）：");
+      if (oid === null) return;
+      try {
+        await api("/api/users/" + encodeURIComponent(username), {
+          method: "PATCH",
+          body: JSON.stringify({ feishu_open_id: oid.trim() }),
+        });
+        notify(oid.trim() ? "已绑定飞书" : "已解绑");
+        loadUsers();
+      } catch (ex) { notify("操作失败：" + ex.message); }
+      return;
+    }
+
+    if (act === "del") {
+      if (!confirm(`确认删除用户「${username}」？此操作不可恢复`)) return;
+      try {
+        await api("/api/users/" + encodeURIComponent(username), { method: "DELETE" });
+        notify("已删除");
+        loadUsers();
+      } catch (ex) { notify("删除失败：" + ex.message); }
+    }
+  }
+
+  /* ---------------- 财报检索状态 ---------------- */
+  async function loadRagPanel() {
+    const host = $("#ideas");
+    if (!host || $("#fin-rag")) return;
+    let st;
+    try {
+      st = await api("/api/rag/status");
+    } catch (e) {
+      st = { available: false, reason: "无法获取状态" };
+    }
+    const div = document.createElement("div");
+    div.className = "fin-rag " + (st.available ? "ok" : "off");
+    div.id = "fin-rag";
+    div.innerHTML = st.available
+      ? `📚 财报知识库可用${st.chunks ? `（已入库 ${st.chunks} 段）` : "（尚未上传 PDF）"}`
+      : `📚 财报检索：${esc(st.reason)}`;
+    const head = host.querySelector(".fin-head");
+    if (head) head.after(div);
+    else host.prepend(div);
+  }
+
   /* ---------------- 主题切换 ---------------- */
   const THEMES = [
     { id: "dusk", icon: "🌇", name: "暮光（原版）", tip: "暗紫星空" },
@@ -790,11 +1128,26 @@
     flowPage();
     bindShortcuts();
     bindTodoForm();
-    await Promise.all([loadOverview(), loadTodos()]);
+
+    // 管理员才显示「用户管理」
+    const userTab = $("#tab-users");
+    if (userTab) {
+      if (isAdmin()) {
+        userTab.classList.remove("hidden");
+        userTab.style.display = "";
+        usersPage();
+      } else {
+        userTab.style.display = "none";
+      }
+    }
+
+    loadRagPanel();
+    await Promise.all([loadOverview(), loadTodos(), loadCharts()]);
     // 侧边返回总览时刷新数据
     $$('[data-page="home"]').forEach((b) => b.addEventListener("click", () => {
       loadOverview();
       loadTodos();
+      loadCharts();
     }));
   }
 

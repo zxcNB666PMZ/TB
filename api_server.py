@@ -25,7 +25,7 @@ from dotenv import load_dotenv
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query  # noqa: E402
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, RedirectResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -198,6 +198,99 @@ def transactions(limit: int = Query(default=500, ge=1, le=2000), user=Depends(cu
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     return {"rows": rows, "summary": summary}
+
+
+@app.post("/api/invoices/extract")
+async def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_user)):
+    """上传 PDF 发票 → 提取文字 → AI 抽取字段 → 返回结构化结果（不入库）"""
+    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+        raise HTTPException(status_code=403, detail="没有发票识别权限")
+
+    import io
+
+    import pdfplumber
+
+    import invoice_parser
+
+    prompt_tpl = (
+        "你是一个专业的财务票据识别助手。请从以下发票文本中提取关键信息，并严格返回 JSON 格式：\n"
+        '{{"发票号码": "发票号码", "开票日期": "YYYY-MM-DD", "购买方名称": "公司名", '
+        '"销售方名称": "公司名", "价税合计": 123.45, "发票类型": "增值税专票/普票/其他"}}\n'
+        "没有找到的项填 null，金额必须是纯数字，不要任何解释。\n发票文本：{text}"
+    )
+
+    results = []
+    for up in files[:20]:
+        name = up.filename or "未命名.pdf"
+        try:
+            raw = await up.read()
+        except Exception as exc:
+            results.append({"file": name, "error": f"读取失败：{exc}"})
+            continue
+
+        if len(raw) > 15 * 1024 * 1024:
+            results.append({"file": name, "error": "文件超过 15MB"})
+            continue
+        if not name.lower().endswith(".pdf"):
+            results.append({"file": name, "error": "只支持 PDF 文件"})
+            continue
+
+        try:
+            with pdfplumber.open(io.BytesIO(raw)) as pdf:
+                text = "".join((page.extract_text() or "") for page in pdf.pages)
+        except Exception as exc:
+            results.append({"file": name, "error": f"PDF 解析失败：{exc}"})
+            continue
+
+        if not text.strip():
+            results.append({"file": name, "error": "PDF 没有文字层（扫描件/照片无法识别）"})
+            continue
+
+        try:
+            reply = llm.chat_text(prompt_tpl.format(text=text[:2000]), temperature=0.1)
+            data = llm.parse_json_reply(reply, default={})
+        except Exception as exc:
+            results.append({"file": name, "error": f"AI 提取失败：{exc}"})
+            continue
+
+        if not isinstance(data, dict) or not data:
+            results.append({"file": name, "error": "AI 未返回可解析的字段"})
+            continue
+
+        data["文件名"] = name
+        try:
+            record = invoice_parser.clean_invoice_record(data)
+            problems = invoice_parser.validate_invoice_record(record)
+        except Exception as exc:
+            results.append({"file": name, "error": f"字段清洗失败：{exc}"})
+            continue
+
+        results.append({"file": name, "record": record, "problems": problems})
+
+    ok = sum(1 for r in results if r.get("record"))
+    return {"results": results, "ok_count": ok, "total": len(results)}
+
+
+@app.post("/api/invoices/batch")
+def batch_invoices(payload: dict, user=Depends(current_user)):
+    """批量入库（供识别结果确认后调用）"""
+    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+        raise HTTPException(status_code=403, detail="没有入库权限")
+
+    records = payload.get("records") or []
+    if not isinstance(records, list) or not records:
+        raise HTTPException(status_code=400, detail="没有可入库的记录")
+
+    clean = [r for r in records if isinstance(r, dict) and str(r.get("发票号码") or "").strip()]
+    if not clean:
+        raise HTTPException(status_code=400, detail="所有记录都缺发票号码，无法入库")
+
+    try:
+        n = db.upsert_invoices(clean)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    return {"ok": True, "upserted": n, "skipped": len(records) - len(clean)}
 
 
 @app.post("/api/transactions/import")
@@ -419,6 +512,140 @@ def bitable_sync(user=Depends(current_user)):
 def push_report(user=Depends(current_user)):
     ok, msg = push.send_summary()
     return {"ok": ok, "msg": msg}
+
+
+# ==========================================
+# 图表数据
+# ==========================================
+@app.get("/api/charts/monthly")
+def charts_monthly(months: int = Query(default=12, ge=1, le=36), user=Depends(current_user)):
+    try:
+        return {"rows": db.monthly_summary(months=months)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ==========================================
+# 用户与权限（仅管理员）
+# ==========================================
+def require_admin(user):
+    if not permissions.can_manage_users(user["role"]):
+        raise HTTPException(status_code=403, detail="只有管理员可以管理用户")
+
+
+@app.get("/api/users")
+def users(user=Depends(current_user)):
+    require_admin(user)
+    try:
+        rows = db.list_users()
+        bindings = db.list_feishu_bindings()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+    bound = {b["username"]: b["feishu_open_id"] for b in bindings}
+    return {
+        "rows": [
+            {
+                "username": u["username"],
+                "role": permissions.normalize_role(u.get("role")),
+                "feishu": bound.get(u["username"]),
+            }
+            for u in rows
+        ],
+        "roles": permissions.ALL_ROLES,
+    }
+
+
+@app.post("/api/users")
+def create_user(payload: dict, user=Depends(current_user)):
+    require_admin(user)
+    ok, msg = db.create_user(
+        payload.get("username"), payload.get("password"),
+        permissions.normalize_role(payload.get("role")),
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=msg)
+    return {"ok": True, "msg": msg}
+
+
+@app.patch("/api/users/{username}")
+def patch_user(username: str, payload: dict, user=Depends(current_user)):
+    require_admin(user)
+
+    role = payload.get("role")
+    if role:
+        current = db.find_user(username)
+        if not current:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        if (
+            permissions.normalize_role(current.get("role")) == "管理员"
+            and permissions.normalize_role(role) != "管理员"
+            and db.admin_count() <= 1
+        ):
+            raise HTTPException(status_code=400, detail="不能降级最后一个管理员")
+        db.update_user_role(username, permissions.normalize_role(role))
+
+    pwd = payload.get("password")
+    if pwd:
+        if len(pwd) < 6:
+            raise HTTPException(status_code=400, detail="密码至少 6 位")
+        db.set_password(username, pwd)
+
+    feishu = payload.get("feishu_open_id")
+    if feishu is not None:
+        if feishu == "":
+            db.unbind_feishu(username)
+        else:
+            ok, msg = db.bind_feishu(username, feishu.strip())
+            if not ok:
+                raise HTTPException(status_code=400, detail=msg)
+
+    return {"ok": True}
+
+
+@app.delete("/api/users/{username}")
+def remove_user(username: str, user=Depends(current_user)):
+    require_admin(user)
+    if username == user["username"]:
+        raise HTTPException(status_code=400, detail="不能删除自己")
+    target = db.find_user(username)
+    if not target:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if permissions.normalize_role(target.get("role")) == "管理员" and db.admin_count() <= 1:
+        raise HTTPException(status_code=400, detail="不能删除最后一个管理员")
+    return {"ok": db.delete_user(username)}
+
+
+# ==========================================
+# 财报检索（RAG）
+# ==========================================
+@app.get("/api/rag/status")
+def rag_status(user=Depends(current_user)):
+    """服务器是否装了向量模型（决定财报检索是否可用）"""
+    try:
+        import langchain_huggingface  # noqa: F401
+        import langchain_chroma  # noqa: F401
+
+        available = True
+        reason = ""
+    except Exception:
+        available = False
+        reason = "服务器未安装向量模型（2G 内存限制），财报 PDF 检索暂不可用；发票台账功能不受影响"
+
+    chunks = 0
+    try:
+        with db.get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM information_schema.tables "
+                "WHERE table_schema='public' AND table_name='report_chunks'"
+            )
+            if cur.fetchone()[0]:
+                cur.execute("SELECT count(*) FROM report_chunks")
+                chunks = cur.fetchone()[0]
+    except Exception:
+        pass
+
+    return {"available": available, "reason": reason, "chunks": chunks}
 
 
 # ==========================================

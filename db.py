@@ -787,6 +787,32 @@ def delete_transactions_by_ids(ids):
 
 
 # ==========================================
+# 图表数据
+# ==========================================
+def monthly_summary(months=12):
+    """按月汇总发票金额与张数"""
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT to_char(date_trunc('month', "开票日期"), 'YYYY-MM') AS month,
+                   count(*) AS count,
+                   coalesce(sum("价税合计"), 0) AS amount
+            FROM invoices
+            WHERE "开票日期" IS NOT NULL
+            GROUP BY 1
+            ORDER BY 1 DESC
+            LIMIT %s
+            """,
+            (max(1, min(int(months or 12), 36)),),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    for r in rows:
+        r["amount"] = float(r.get("amount") or 0)
+        r["count"] = int(r.get("count") or 0)
+    return list(reversed(rows))
+
+
+# ==========================================
 # 健康检查
 # ==========================================
 def ping():

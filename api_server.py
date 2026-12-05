@@ -201,8 +201,15 @@ def transactions(limit: int = Query(default=500, ge=1, le=2000), user=Depends(cu
 
 
 @app.post("/api/invoices/extract")
-async def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_user)):
-    """上传 PDF 发票 → 提取文字 → AI 抽取字段 → 返回结构化结果（不入库）"""
+def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_user)):
+    """
+    上传 PDF 发票 → 提取文字 → AI 抽取字段 → 返回结构化结果（不入库）
+
+    注意：这里必须是普通的 def（不是 async def）。
+    pdfplumber 解析和大模型调用都是阻塞操作，写成 async def 会卡住整个事件循环，
+    导致同一时间其他请求（比如台账列表）全部排队、页面显示"加载中"转圈。
+    写成 def 后 FastAPI 会自动放到线程池执行，互不影响。
+    """
     if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
         raise HTTPException(status_code=403, detail="没有发票识别权限")
 
@@ -223,7 +230,8 @@ async def extract_invoices(files: list[UploadFile] = File(...), user=Depends(cur
     for up in files[:20]:
         name = up.filename or "未命名.pdf"
         try:
-            raw = await up.read()
+            up.file.seek(0)
+            raw = up.file.read()
         except Exception as exc:
             results.append({"file": name, "error": f"读取失败：{exc}"})
             continue

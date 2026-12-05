@@ -16,6 +16,7 @@
 import base64
 import hashlib
 import hmac
+import json
 import os
 import time
 
@@ -186,6 +187,80 @@ def suppliers(q: str = Query(default=""), user=Depends(current_user)):
         item["amount"] += r.get("价税合计") or 0
     data = sorted(agg.values(), key=lambda x: -x["amount"])
     return {"rows": data[:20]}
+
+
+@app.get("/api/transactions")
+def transactions(limit: int = Query(default=500, ge=1, le=2000), user=Depends(current_user)):
+    """流水列表 + 按分类汇总"""
+    try:
+        rows = db.list_transactions(limit=limit)
+        summary = db.transaction_summary()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"rows": rows, "summary": summary}
+
+
+@app.post("/api/transactions/import")
+def import_transactions(payload: dict, user=Depends(current_user)):
+    """批量导入流水（备注 + 金额 + 可选分类）"""
+    if not permissions.can_access(user["role"], "📈 流水智能分类"):
+        raise HTTPException(status_code=403, detail="没有流水导入权限")
+
+    records = payload.get("records") or []
+    if not isinstance(records, list) or not records:
+        raise HTTPException(status_code=400, detail="没有可导入的记录")
+
+    clean = []
+    for r in records:
+        note = (r.get("交易备注") or "").strip()
+        if not note:
+            continue
+        try:
+            amount = float(r.get("金额") or 0)
+        except (TypeError, ValueError):
+            continue
+        clean.append(
+            {"交易备注": note[:200], "金额": amount, "AI分类": (r.get("AI分类") or None)}
+        )
+
+    if not clean:
+        raise HTTPException(status_code=400, detail="记录格式不对（需要 交易备注 + 金额）")
+
+    try:
+        n = db.insert_transactions(clean)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"ok": True, "inserted": n}
+
+
+@app.post("/api/transactions/classify")
+def classify_transactions(payload: dict, user=Depends(current_user)):
+    """用大模型把备注分类到固定类目"""
+    if not permissions.can_access(user["role"], "📈 流水智能分类"):
+        raise HTTPException(status_code=403, detail="没有权限")
+
+    remarks = [str(x)[:80] for x in (payload.get("remarks") or []) if str(x).strip()]
+    if not remarks:
+        raise HTTPException(status_code=400, detail="没有需要分类的备注")
+    remarks = remarks[:80]
+
+    categories = ["餐饮", "交通", "办公", "工资", "采购", "娱乐", "其他"]
+    prompt = (
+        "请把下列消费备注分类到这些类目之一：" + "、".join(categories) + "。"
+        "只返回 JSON 对象，键是备注原文，值是类目，不要解释。\n备注："
+        + json.dumps(remarks, ensure_ascii=False)
+    )
+    try:
+        text = llm.chat_text(prompt, temperature=0.1)
+        mapping = llm.parse_json_reply(text, default={})
+        if not isinstance(mapping, dict):
+            mapping = {}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"分类失败：{exc}")
+
+    # 兜底：没分出来的标为其他
+    result = {r: mapping.get(r, "其他") for r in remarks}
+    return {"mapping": result, "categories": categories}
 
 
 @app.post("/api/chat")

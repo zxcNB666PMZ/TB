@@ -221,7 +221,7 @@
   }
 
   /* ---------------- 发票台账 ---------------- */
-  let ledgerState = { q: "", missing: false };
+  let ledgerState = { q: "", missing: false, rows: [] };
 
   function ledgerPage() {
     const sec = $("#projects");
@@ -234,6 +234,7 @@
         </div>
         <div class="fin-actions">
           <button type="button" id="fin-add-invoice">＋ 新增发票</button>
+          <button type="button" id="fin-export-invoice">导出台账 CSV</button>
           <button type="button" id="fin-bitable-sync">同步到多维表格</button>
           <button type="button" id="fin-report-push">推送汇总到飞书</button>
         </div>
@@ -266,6 +267,24 @@
       renderLedger();
     });
     $("#fin-add-invoice").addEventListener("click", openInvoiceDialog);
+
+    $("#fin-export-invoice").addEventListener("click", () => {
+      const rows = ledgerState.rows || [];
+      if (!rows.length) { notify("当前没有可导出的发票"); return; }
+      const head = "开票日期,发票号码,销售方,购买方,金额,发票类型\n";
+      const body = rows
+        .map((r) => [
+          r["开票日期"] || "",
+          `"${(r["发票号码"] || "").replace(/"/g, '""')}"`,
+          `"${(r["销售方名称"] || "").replace(/"/g, '""')}"`,
+          `"${(r["购买方名称"] || "").replace(/"/g, '""')}"`,
+          r["价税合计"] || 0,
+          `"${(r["发票类型"] || "").replace(/"/g, '""')}"`,
+        ].join(","))
+        .join("\n");
+      downloadCsv(head + body, "发票台账导出.csv");
+      notify(`已导出 ${rows.length} 条`);
+    });
 
     $("#fin-bitable-sync").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
@@ -301,6 +320,7 @@
 
     try {
       const data = await api("/api/invoices?" + params.toString());
+      ledgerState.rows = data.rows || [];
       if (countEl) countEl.textContent = `共 ${data.count} 条 · ${money(data.total)}`;
       if (!data.rows.length) {
         tbody.innerHTML = '<tr><td colspan="5" class="fin-empty">没有匹配的发票</td></tr>';
@@ -531,6 +551,192 @@
     tools.prepend(span);
   }
 
+  /* ---------------- 流水导入 / 查询 ---------------- */
+  const flowState = { rows: [], pending: [], mapping: {} };
+
+  function parseCsv(text) {
+    const lines = String(text).replace(/\r/g, "").split("\n").filter((l) => l.trim());
+    if (!lines.length) return { headers: [], rows: [] };
+    const delim = (lines[0].match(/\t/) ? "\t" : lines[0].match(/;/) ? ";" : ",");
+    const split = (l) => l.split(delim).map((c) => c.trim().replace(/^"|"$/g, ""));
+    const headers = split(lines[0]);
+    const rows = lines.slice(1).map(split);
+    return { headers, rows };
+  }
+
+  function flowPage() {
+    const sec = $("#flow");
+    if (!sec) return;
+    sec.innerHTML = `
+      <div class="fin-head">
+        <div>
+          <h1>流水</h1>
+          <p>导入银行 / 支付账单（CSV），AI 自动分类，按类目汇总</p>
+        </div>
+        <div class="fin-actions">
+          <button type="button" id="flow-export">导出流水 CSV</button>
+        </div>
+      </div>
+
+      <div class="fin-stats" id="flow-stats"></div>
+
+      <div class="fin-toolbar">
+        <input type="file" id="flow-file" accept=".csv,.txt" style="max-width:280px;color:inherit">
+        <button type="button" class="fin-chip" id="flow-classify">AI 分类</button>
+        <button type="button" class="fin-chip" id="flow-import">确认导入</button>
+        <span class="fin-count" id="flow-count"></span>
+      </div>
+
+      <div class="fin-tablewrap" style="margin-bottom:18px">
+        <div class="fin-scroll" style="max-height:32vh">
+          <table class="fin-table">
+            <thead><tr><th>分类</th><th style="text-align:right">笔数</th><th style="text-align:right">金额</th></tr></thead>
+            <tbody id="flow-summary"><tr><td colspan="3" class="fin-empty">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="fin-tablewrap">
+        <div class="fin-scroll">
+          <table class="fin-table">
+            <thead><tr><th>交易备注</th><th>AI 分类</th><th style="text-align:right">金额</th></tr></thead>
+            <tbody id="flow-rows"><tr><td colspan="3" class="fin-empty">加载中…</td></tr></tbody>
+          </table>
+        </div>
+      </div>`;
+
+    $("#flow-file").addEventListener("change", async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const text = await file.text();
+      const { headers, rows } = parseCsv(text);
+      if (!rows.length) { notify("文件是空的或格式不对"); return; }
+
+      // 猜列：找含"备注/摘要/说明"和"金额"的列
+      let noteIdx = headers.findIndex((h) => /备注|摘要|说明|用途|商户/.test(h));
+      let amtIdx = headers.findIndex((h) => /金额|支出|收入|发生额/.test(h));
+      if (noteIdx < 0) noteIdx = 0;
+      if (amtIdx < 0) amtIdx = Math.min(1, headers.length - 1);
+
+      flowState.pending = rows
+        .map((r) => ({ "交易备注": r[noteIdx] || "", "金额": parseFloat(String(r[amtIdx] || "").replace(/[^\d.-]/g, "")) }))
+        .filter((r) => r["交易备注"] && Number.isFinite(r["金额"]));
+      flowState.mapping = {};
+      notify(`已读取 ${flowState.pending.length} 条，点「AI 分类」或直接「确认导入」`);
+    });
+
+    $("#flow-classify").addEventListener("click", async (e) => {
+      if (!flowState.pending.length) { notify("请先选择 CSV 文件"); return; }
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = "分类中…";
+      try {
+        const remarks = [...new Set(flowState.pending.map((r) => r["交易备注"]))].slice(0, 80);
+        const r = await api("/api/transactions/classify", { method: "POST", body: JSON.stringify({ remarks }) });
+        flowState.mapping = r.mapping || {};
+        notify(`AI 分类完成，共 ${Object.keys(flowState.mapping).length} 个备注`);
+      } catch (ex) {
+        notify("分类失败：" + ex.message);
+      } finally {
+        btn.disabled = false; btn.textContent = "AI 分类";
+      }
+    });
+
+    $("#flow-import").addEventListener("click", async (e) => {
+      if (!flowState.pending.length) { notify("请先选择 CSV 文件"); return; }
+      const btn = e.currentTarget;
+      btn.disabled = true; btn.textContent = "导入中…";
+      try {
+        const records = flowState.pending.map((r) => ({
+          "交易备注": r["交易备注"],
+          "金额": r["金额"],
+          "AI分类": flowState.mapping[r["交易备注"]] || null,
+        }));
+        const r = await api("/api/transactions/import", { method: "POST", body: JSON.stringify({ records }) });
+        notify(`已导入 ${r.inserted} 条流水`);
+        flowState.pending = [];
+        $("#flow-file").value = "";
+        loadFlow();
+      } catch (ex) {
+        notify("导入失败：" + ex.message);
+      } finally {
+        btn.disabled = false; btn.textContent = "确认导入";
+      }
+    });
+
+    $("#flow-export").addEventListener("click", () => {
+      if (!flowState.rows.length) { notify("还没有流水数据"); return; }
+      const head = "交易备注,AI分类,金额\n";
+      const body = flowState.rows
+        .map((r) => `"${(r["交易备注"] || "").replace(/"/g, '""')}",${r["AI分类"] || ""},${r["金额"]}`)
+        .join("\n");
+      downloadCsv(head + body, "流水导出.csv");
+    });
+
+    loadFlow();
+  }
+
+  function downloadCsv(content, filename) {
+    const blob = new Blob(["\ufeff" + content], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 200);
+  }
+
+  async function loadFlow() {
+    const statsBox = $("#flow-stats");
+    const summaryBody = $("#flow-summary");
+    const rowsBody = $("#flow-rows");
+    const countEl = $("#flow-count");
+    if (!rowsBody) return;
+
+    let data;
+    try {
+      data = await api("/api/transactions?limit=500");
+    } catch (e) {
+      rowsBody.innerHTML = `<tr><td colspan="3" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
+      return;
+    }
+    flowState.rows = data.rows || [];
+    const s = data.summary || { rows: [], total_count: 0, total_amount: 0 };
+
+    if (statsBox) {
+      statsBox.innerHTML = `
+        <div class="fin-stat"><div class="k">流水总笔数</div><div class="v">${s.total_count}</div><div class="s">条</div></div>
+        <div class="fin-stat"><div class="k">流水总金额</div><div class="v">${money(s.total_amount)}</div><div class="s">累计</div></div>
+        <div class="fin-stat"><div class="k">分类数</div><div class="v">${(s.rows || []).length}</div><div class="s">个类目</div></div>
+        <div class="fin-stat"><div class="k">待导入</div><div class="v">${flowState.pending.length}</div><div class="s">条（本次）</div></div>`;
+    }
+
+    if (summaryBody) {
+      if (!(s.rows || []).length) {
+        summaryBody.innerHTML = '<tr><td colspan="3" class="fin-empty">还没有流水</td></tr>';
+      } else {
+        summaryBody.innerHTML = s.rows
+          .map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.count}</td><td class="num">${money(r.amount)}</td></tr>`)
+          .join("");
+      }
+    }
+
+    if (countEl) countEl.textContent = `共 ${flowState.rows.length} 条`;
+    if (!flowState.rows.length) {
+      rowsBody.innerHTML = '<tr><td colspan="3" class="fin-empty">还没有流水数据，请先导入 CSV</td></tr>';
+    } else {
+      rowsBody.innerHTML = flowState.rows
+        .slice(0, 300)
+        .map(
+          (r) => `<tr>
+            <td>${esc(r["交易备注"])}</td>
+            <td>${esc(r["AI分类"] || "未分类")}</td>
+            <td class="num">${money(r["金额"])}</td>
+          </tr>`
+        )
+        .join("");
+    }
+  }
+
   /* ---------------- 主题切换 ---------------- */
   const THEMES = [
     { id: "dusk", icon: "🌇", name: "暮光（原版）", tip: "暗紫星空" },
@@ -581,6 +787,7 @@
     setupThemeSwitch();
     ledgerPage();
     assistantPage();
+    flowPage();
     bindShortcuts();
     bindTodoForm();
     await Promise.all([loadOverview(), loadTodos()]);

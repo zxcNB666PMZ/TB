@@ -734,6 +734,59 @@ def search_invoices(keyword="", limit=200, only_missing=False):
 
 
 # ==========================================
+# 流水（银行/支付账单）
+# ==========================================
+def list_transactions(limit=500):
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            'SELECT id, "交易备注", "金额", "AI分类", created_at FROM transactions '
+            "ORDER BY id DESC LIMIT %s",
+            (max(1, min(int(limit or 500), 2000)),),
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+    for r in rows:
+        r["金额"] = float(r.get("金额") or 0)
+        if r.get("created_at"):
+            r["created_at"] = r["created_at"].isoformat()
+    return rows
+
+
+def transaction_summary():
+    """按 AI 分类汇总金额与笔数"""
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT coalesce("AI分类", '未分类') AS name,
+                   count(*) AS count,
+                   coalesce(sum("金额"), 0) AS amount
+            FROM transactions
+            GROUP BY 1
+            ORDER BY amount DESC
+            """
+        )
+        rows = [dict(r) for r in cur.fetchall()]
+        cur.execute('SELECT count(*) AS c, coalesce(sum("金额"),0) AS s FROM transactions')
+        total = dict(cur.fetchone())
+    for r in rows:
+        r["amount"] = float(r.get("amount") or 0)
+        r["count"] = int(r.get("count") or 0)
+    return {
+        "rows": rows,
+        "total_count": int(total.get("c") or 0),
+        "total_amount": float(total.get("s") or 0),
+    }
+
+
+def delete_transactions_by_ids(ids):
+    ids = [int(i) for i in (ids or []) if str(i).isdigit()]
+    if not ids:
+        return 0
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM transactions WHERE id = ANY(%s)", (ids,))
+        return cur.rowcount
+
+
+# ==========================================
 # 健康检查
 # ==========================================
 def ping():

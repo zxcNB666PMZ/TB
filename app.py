@@ -66,8 +66,42 @@ except Exception:
 
 load_dotenv()
 
-st.set_page_config(page_title="财务 AI 助手", page_icon="💼", layout="wide")
+# 新版工作台地址（以后换域名只需改 .env 里的 WORKBENCH_URL）
+WORKBENCH_URL = os.getenv("WORKBENCH_URL", "http://8.140.220.172:8000/app/")
+
+st.set_page_config(
+    page_title="财务 AI 助手",
+    page_icon="💼",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 ui.inject_css()
+
+# ---- 右上角常驻「返回新版工作台」按钮（侧边栏折叠时也能用）----
+st.markdown(
+    f"""
+    <style>
+    #dsh-back-home {{
+      position: fixed; top: 14px; right: 84px; z-index: 999999;
+      padding: 8px 18px; border-radius: 999px; font-size: 13px; font-weight: 600;
+      background: linear-gradient(135deg, #2563eb, #1d4ed8);
+      color: #fff !important; text-decoration: none !important;
+      box-shadow: 0 6px 20px rgba(37, 99, 235, .38);
+      font-family: -apple-system, 'Microsoft YaHei', sans-serif;
+      transition: transform .15s ease, box-shadow .15s ease;
+    }}
+    #dsh-back-home:hover {{
+      transform: translateY(-1px);
+      box-shadow: 0 10px 28px rgba(37, 99, 235, .5);
+    }}
+    @media (max-width: 640px) {{
+      #dsh-back-home {{ top: 8px; right: 60px; padding: 6px 12px; font-size: 12px; }}
+    }}
+    </style>
+    <a id="dsh-back-home" href="{WORKBENCH_URL}" target="_self">↩ 返回工作台</a>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 # ==========================================
@@ -152,6 +186,14 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
+    # ---- 返回新版工作台（好看的界面）----
+    st.link_button("↩ 返回新版工作台", WORKBENCH_URL, width="stretch")
+    st.markdown(
+        '<div style="font-size:11px;opacity:.55;margin:2px 0 10px">'
+        "新版界面更适合手机和展示；本页功能最全</div>",
+        unsafe_allow_html=True,
+    )
+
     # ---- 权限：只显示当前角色能访问的页面 ----
     _role = permissions.normalize_role(st.session_state.current_role)
     _pages = permissions.allowed_pages(_role)
@@ -176,6 +218,7 @@ with st.sidebar:
         f'可访问 {len(_pages)} 个页面 · 模型 {llm.describe()}</div>',
         unsafe_allow_html=True,
     )
+    st.link_button("↩ 返回新版工作台", WORKBENCH_URL, width="stretch")
     if st.button("🚪 退出登录", width="stretch"):
         st.session_state.logged_in = False
         st.rerun()

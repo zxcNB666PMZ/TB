@@ -683,6 +683,63 @@ def rag_status(user=Depends(current_user)):
 
 
 # ==========================================
+# 系统日志（仅管理员）
+# ==========================================
+LOG_SERVICES = {
+    "api": "finance-api",
+    "web": "finance-ai",
+    "bot": "finance-bot",
+    "backup": "finance-backup",
+    "healthcheck": "finance-healthcheck",
+}
+
+
+@app.get("/api/logs")
+def system_logs(
+    service: str = Query(default="api"),
+    lines: int = Query(default=120, ge=20, le=500),
+    keyword: str = Query(default=""),
+    user=Depends(current_user),
+):
+    """读取 systemd 日志（服务名走白名单，不会执行任意命令）"""
+    require_admin(user)
+
+    unit = LOG_SERVICES.get(service)
+    if not unit:
+        raise HTTPException(status_code=400, detail="不支持的服务名")
+
+    import subprocess
+
+    cmd = [
+        "journalctl", "-u", unit, "-n", str(lines),
+        "--no-pager", "--output=short-iso",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=20)
+        text = proc.stdout.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="读取日志超时")
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"读取日志失败：{exc}")
+
+    rows = [line for line in text.splitlines() if line.strip()]
+
+    # 关键词过滤（纯字符串匹配，不安全字符直接忽略）
+    kw = "".join(ch for ch in (keyword or "") if ch.isalnum() or ch in "-_.中" or "\u4e00" <= ch <= "\u9fff")
+    if kw:
+        low = kw.lower()
+        rows = [r for r in rows if low in r.lower()]
+
+    return {
+        "service": service,
+        "unit": unit,
+        "count": len(rows),
+        "lines": rows,
+        "remaining": proc.returncode if hasattr(proc, "returncode") else 0,
+    }
+
+
+# ==========================================
 # 静态前端（星旅工作台改造成的财务工作台）
 # ==========================================
 FRONTEND_CANDIDATES = [

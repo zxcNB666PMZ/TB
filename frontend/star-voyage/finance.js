@@ -1077,6 +1077,108 @@
     else host.prepend(div);
   }
 
+  /* ---------------- 系统日志 ---------------- */
+  const logState = { service: "api", lines: 120, keyword: "", timer: null };
+
+  function logsPage() {
+    const sec = $("#logs");
+    if (!sec || !isAdmin()) return;
+
+    sec.innerHTML = `
+      <div class="fin-head">
+        <div>
+          <h1>系统日志</h1>
+          <p>实时查看后端服务运行日志（仅管理员）</p>
+        </div>
+        <div class="fin-actions">
+          <button type="button" id="fin-log-refresh">刷新</button>
+        </div>
+      </div>
+      <div class="fin-logbar">
+        <select id="fin-log-service">
+          <option value="api">新前端 API（:8000）</option>
+          <option value="web">Streamlit 网页（:8501）</option>
+          <option value="bot">飞书机器人</option>
+          <option value="backup">备份任务</option>
+          <option value="healthcheck">健康检查</option>
+        </select>
+        <select id="fin-log-lines">
+          <option value="60">60 行</option>
+          <option value="120" selected>120 行</option>
+          <option value="250">250 行</option>
+          <option value="500">500 行</option>
+        </select>
+        <input id="fin-log-keyword" placeholder="关键词过滤（如 error）" style="min-width:200px">
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px">
+          <input type="checkbox" id="fin-log-auto"> 自动刷新（5 秒）
+        </label>
+        <span class="fin-logcount" id="fin-log-count"></span>
+      </div>
+      <pre class="fin-logbox" id="fin-logbody">加载中…</pre>`;
+
+    $("#fin-log-service").addEventListener("change", (e) => {
+      logState.service = e.target.value;
+      loadLogs();
+    });
+    $("#fin-log-lines").addEventListener("change", (e) => {
+      logState.lines = Number(e.target.value);
+      loadLogs();
+    });
+    let kwTimer = null;
+    $("#fin-log-keyword").addEventListener("input", (e) => {
+      clearTimeout(kwTimer);
+      kwTimer = setTimeout(() => {
+        logState.keyword = e.target.value.trim();
+        loadLogs();
+      }, 400);
+    });
+    $("#fin-log-refresh").addEventListener("click", loadLogs);
+    $("#fin-log-auto").addEventListener("change", (e) => {
+      if (logState.timer) { clearInterval(logState.timer); logState.timer = null; }
+      if (e.target.checked) {
+        logState.timer = setInterval(() => {
+          const page = $("#logs");
+          if (page && !page.classList.contains("hidden")) loadLogs(true);
+        }, 5000);
+      }
+    });
+
+    loadLogs();
+  }
+
+  async function loadLogs(silent) {
+    const body = $("#fin-logbody");
+    const countEl = $("#fin-log-count");
+    if (!body) return;
+    const q =
+      "/api/logs?service=" + encodeURIComponent(logState.service) +
+      "&lines=" + logState.lines +
+      "&keyword=" + encodeURIComponent(logState.keyword);
+    try {
+      const data = await api(q);
+      const rows = data.lines || [];
+      if (!rows.length) {
+        body.textContent = "（没有日志）";
+      } else {
+        body.innerHTML = rows
+          .map((line) => {
+            const l = line.toLowerCase();
+            const cls = l.includes("error") || l.includes("traceback") || l.includes("500")
+              ? "log-err"
+              : l.includes("warning") || l.includes("warn")
+                ? "log-warn"
+                : "log-info";
+            return `<span class="${cls}">${esc(line)}</span>`;
+          })
+          .join("\n");
+      }
+      if (countEl) countEl.textContent = `${data.unit || data.service} · ${rows.length} 行`;
+      body.scrollTop = body.scrollHeight;
+    } catch (ex) {
+      if (!silent) body.textContent = "读取失败：" + ex.message;
+    }
+  }
+
   /* ---------------- 主题切换 ---------------- */
   const THEMES = [
     { id: "dusk", icon: "🌇", name: "暮光（原版）", tip: "暗紫星空" },
@@ -1131,16 +1233,20 @@
     bindShortcuts();
     bindTodoForm();
 
-    // 管理员才显示「用户管理」
-    const userTab = $("#tab-users");
-    if (userTab) {
+    // 管理员才显示「用户管理」「系统日志」
+    ["#tab-users", "#tab-logs"].forEach((sel) => {
+      const tab = $(sel);
+      if (!tab) return;
       if (isAdmin()) {
-        userTab.classList.remove("hidden");
-        userTab.style.display = "";
-        usersPage();
+        tab.classList.remove("hidden");
+        tab.style.display = "";
       } else {
-        userTab.style.display = "none";
+        tab.style.display = "none";
       }
+    });
+    if (isAdmin()) {
+      usersPage();
+      logsPage();
     }
 
     loadRagPanel();

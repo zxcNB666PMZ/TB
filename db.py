@@ -6,6 +6,7 @@
 
 import os
 import re
+import threading
 from contextlib import contextmanager
 from datetime import date as _date_cls
 from datetime import datetime
@@ -295,36 +296,41 @@ def find_username_by_open_id(open_id):
 # 对话记忆（网页和飞书共用）
 # ==========================================
 _chat_schema_ready = False
+_chat_schema_lock = threading.Lock()
 
 
 def ensure_chat_schema():
-    """建对话表和飞书绑定字段（可重复执行）"""
+    """建对话表和飞书绑定字段（可重复执行，线程安全）"""
     global _chat_schema_ready
     if _chat_schema_ready:
         return
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS chat_messages (
-                id BIGSERIAL PRIMARY KEY,
-                conversation_key TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                channel TEXT,
-                created_at TIMESTAMPTZ DEFAULT now()
+    # 加锁：避免多个请求并发时同时建索引，触发 pg_class 唯一约束冲突（曾导致 500）
+    with _chat_schema_lock:
+        if _chat_schema_ready:
+            return
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id BIGSERIAL PRIMARY KEY,
+                    conversation_key TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    channel TEXT,
+                    created_at TIMESTAMPTZ DEFAULT now()
+                )
+                """
             )
-            """
-        )
-        cur.execute(
-            "CREATE INDEX IF NOT EXISTS idx_chat_key_id "
-            "ON chat_messages (conversation_key, id)"
-        )
-        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS feishu_open_id TEXT")
-        cur.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_feishu_open_id "
-            "ON users (feishu_open_id) WHERE feishu_open_id IS NOT NULL"
-        )
-    _chat_schema_ready = True
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_chat_key_id "
+                "ON chat_messages (conversation_key, id)"
+            )
+            cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS feishu_open_id TEXT")
+            cur.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_feishu_open_id "
+                "ON users (feishu_open_id) WHERE feishu_open_id IS NOT NULL"
+            )
+        _chat_schema_ready = True
 
 
 def save_chat(conversation_key, role, content, channel=None):
@@ -536,46 +542,50 @@ def insert_transactions(records):
 # 工作台：待办 / 手记（多设备共享）
 # ==========================================
 _workspace_ready = False
+_workspace_lock = threading.Lock()
 
 
 def ensure_workspace_schema():
-    """建待办表和手记表（可重复执行）"""
+    """建待办表和手记表（可重复执行，线程安全）"""
     global _workspace_ready
     if _workspace_ready:
         return
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS todos (
-                id BIGSERIAL PRIMARY KEY,
-                username TEXT NOT NULL,
-                text TEXT NOT NULL,
-                done BOOLEAN NOT NULL DEFAULT FALSE,
-                tag TEXT,
-                created_at TIMESTAMPTZ DEFAULT now(),
-                updated_at TIMESTAMPTZ DEFAULT now()
+    with _workspace_lock:
+        if _workspace_ready:
+            return
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS todos (
+                    id BIGSERIAL PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    done BOOLEAN NOT NULL DEFAULT FALSE,
+                    tag TEXT,
+                    created_at TIMESTAMPTZ DEFAULT now(),
+                    updated_at TIMESTAMPTZ DEFAULT now()
+                )
+                """
             )
-            """
-        )
-        cur.execute(
-            "CREATE INDEX IF NOT EXISTS idx_todos_user ON todos (username, id DESC)"
-        )
-        cur.execute(
-            """
-            CREATE TABLE IF NOT EXISTS notes (
-                id BIGSERIAL PRIMARY KEY,
-                username TEXT NOT NULL,
-                title TEXT NOT NULL,
-                body TEXT,
-                created_at TIMESTAMPTZ DEFAULT now(),
-                updated_at TIMESTAMPTZ DEFAULT now()
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_todos_user ON todos (username, id DESC)"
             )
-            """
-        )
-        cur.execute(
-            "CREATE INDEX IF NOT EXISTS idx_notes_user ON notes (username, id DESC)"
-        )
-    _workspace_ready = True
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS notes (
+                    id BIGSERIAL PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT,
+                    created_at TIMESTAMPTZ DEFAULT now(),
+                    updated_at TIMESTAMPTZ DEFAULT now()
+                )
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_notes_user ON notes (username, id DESC)"
+            )
+        _workspace_ready = True
 
 
 def list_todos(username):

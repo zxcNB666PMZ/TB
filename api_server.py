@@ -87,7 +87,29 @@ def current_user(authorization: str = Header(default="")):
 # ==========================================
 # 应用
 # ==========================================
-app = FastAPI(title="财务 AI 工作台", version="2.0", docs_url="/api/docs", redoc_url=None)
+from contextlib import asynccontextmanager  # noqa: E402
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    """启动时把表建好，避免并发首请求时抢着建索引（曾导致偶发 500）"""
+    try:
+        db.ping()
+        db.ensure_chat_schema()
+        db.ensure_workspace_schema()
+        print("[startup] 数据库连接正常，表结构已就绪", flush=True)
+    except Exception as exc:
+        print(f"[startup] 初始化失败（服务继续启动）：{exc}", flush=True)
+    yield
+
+
+app = FastAPI(
+    title="财务 AI 工作台",
+    version="2.0",
+    docs_url="/api/docs",
+    redoc_url=None,
+    lifespan=lifespan,
+)
 
 app.add_middleware(
     CORSMiddleware,

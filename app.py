@@ -117,7 +117,7 @@ if not st.session_state.logged_in:
             username = st.text_input("用户名", placeholder="请输入用户名")
             password = st.text_input("密码", type="password", placeholder="请输入密码")
 
-            if st.button("登 录", use_container_width=True, type="primary"):
+            if st.button("登 录", width="stretch", type="primary"):
                 try:
                     user, upgraded = db.verify_login(username, password)
                     if user:
@@ -158,7 +158,7 @@ with st.sidebar:
 
     if not _pages:
         st.error("该账号没有分配任何页面权限，请联系管理员。")
-        if st.button("🚪 退出登录", use_container_width=True):
+        if st.button("🚪 退出登录", width="stretch"):
             st.session_state.logged_in = False
             st.rerun()
         st.stop()
@@ -176,7 +176,7 @@ with st.sidebar:
         f'可访问 {len(_pages)} 个页面 · 模型 {llm.describe()}</div>',
         unsafe_allow_html=True,
     )
-    if st.button("🚪 退出登录", use_container_width=True):
+    if st.button("🚪 退出登录", width="stretch"):
         st.session_state.logged_in = False
         st.rerun()
 
@@ -353,7 +353,7 @@ if app_mode == "🤖 AI Agent 智能对话":
                 "请管理员在「👥 用户与权限」页帮你绑定。"
             )
 
-        if st.button("🧹 清空对话记录", use_container_width=True):
+        if st.button("🧹 清空对话记录", width="stretch"):
             n = db.clear_chat(conv_key)
             st.success(f"已清空 {n} 条记录")
             st.rerun()
@@ -421,7 +421,7 @@ if app_mode == "🤖 AI Agent 智能对话":
                 # 一键把这条回答推到飞书
                 c_push, c_copy = st.columns([1, 3])
                 with c_push:
-                    if st.button("📤 发送到飞书", use_container_width=True):
+                    if st.button("📤 发送到飞书", width="stretch"):
                         ok, msg = push.send(outcome["answer"])
                         (st.success if ok else st.error)(msg)
                 with c_copy:
@@ -502,7 +502,7 @@ elif app_mode == "🧾 批量发票识别台账":
             show_df = pd.DataFrame(
                 [{k: v for k, v in r.items() if k != "_问题"} for r in invoice_data_list]
             )
-            st.dataframe(show_df, use_container_width=True)
+            st.dataframe(show_df, width="stretch")
 
             # 字段缺失/异常提醒
             if problem_records:
@@ -523,7 +523,7 @@ elif app_mode == "🧾 批量发票识别台账":
                             for r in problem_records
                         ]
                     ),
-                    use_container_width=True,
+                    width="stretch",
                 )
 
             if valid_records:
@@ -597,16 +597,16 @@ elif app_mode == "🗄️ 历史数据查询":
                 if "购买方名称" in df_history.columns:
                     supplier_df = df_history.groupby("购买方名称")["价税合计"].sum().reset_index()
                     fig_pie = px.pie(supplier_df, values="价税合计", names="购买方名称", hole=0.4)
-                    st.plotly_chart(fig_pie, use_container_width=True)
+                    st.plotly_chart(fig_pie, width="stretch")
 
             with chart_col2:
                 if "开票日期" in df_history.columns:
                     df_history["开票日期"] = pd.to_datetime(df_history["开票日期"], errors="coerce")
                     date_df = df_history.groupby("开票日期")["价税合计"].sum().reset_index()
                     fig_bar = px.bar(date_df, x="开票日期", y="价税合计", text_auto=".2s")
-                    st.plotly_chart(fig_bar, use_container_width=True)
+                    st.plotly_chart(fig_bar, width="stretch")
 
-            st.dataframe(df_history, use_container_width=True)
+            st.dataframe(df_history, width="stretch")
         else:
             st.warning("数据库里还没有数据。")
     except Exception as e:
@@ -644,7 +644,7 @@ elif app_mode == "📈 流水智能分类":
 
                     df_bank['AI分类'] = df_bank[remark_col].astype(str).map(category_map).fillna('其他')
 
-                    st.dataframe(df_bank[[remark_col, amount_col, 'AI分类']].head(10), use_container_width=True)
+                    st.dataframe(df_bank[[remark_col, amount_col, 'AI分类']].head(10), width="stretch")
 
                     df_to_save = df_bank.rename(columns={remark_col: '交易备注', amount_col: '金额'})
                     records = df_to_save[['交易备注', '金额', 'AI分类']].to_dict(orient="records")
@@ -653,7 +653,7 @@ elif app_mode == "📈 流水智能分类":
 
                     chart_df = df_bank.groupby('AI分类')[amount_col].sum().reset_index()
                     fig = px.pie(chart_df, values=amount_col, names='AI分类', hole=0.4)
-                    st.plotly_chart(fig, use_container_width=True)
+                    st.plotly_chart(fig, width="stretch")
         except Exception as e:
             st.error(f"读取失败: {e}")
 
@@ -673,7 +673,7 @@ elif app_mode == "👥 用户与权限":
     role_rows = []
     for role, pages in permissions.role_summary():
         role_rows.append({"角色": role, "可访问页面": " 、 ".join(pages) if pages else "（无）"})
-    st.dataframe(pd.DataFrame(role_rows), use_container_width=True, hide_index=True)
+    st.dataframe(pd.DataFrame(role_rows), width="stretch", hide_index=True)
 
     st.markdown("---")
 
@@ -703,7 +703,7 @@ elif app_mode == "👥 用户与权限":
                     for u in users
                 ]
             ),
-            use_container_width=True,
+            width="stretch",
             hide_index=True,
         )
     except Exception as e:
@@ -824,7 +824,7 @@ elif app_mode == "👥 用户与权限":
                         for b in bindings
                     ]
                 ),
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
             )
         else:
@@ -923,7 +923,7 @@ elif app_mode == "👥 用户与权限":
                     pd.DataFrame(
                         [{"字段名": f.get("field_name"), "类型": f.get("type")} for f in fields]
                     ),
-                    use_container_width=True,
+                    width="stretch",
                     hide_index=True,
                 )
             except Exception as e:

@@ -77,29 +77,13 @@ st.set_page_config(
 )
 ui.inject_css()
 
-# ---- 右上角常驻「返回新版工作台」按钮（侧边栏折叠时也能用）----
+# ---- 顶部一行：返回新版工作台（普通链接，不遮挡任何按钮）----
 st.markdown(
-    f"""
-    <style>
-    #dsh-back-home {{
-      position: fixed; top: 14px; right: 84px; z-index: 999999;
-      padding: 8px 18px; border-radius: 999px; font-size: 13px; font-weight: 600;
-      background: linear-gradient(135deg, #2563eb, #1d4ed8);
-      color: #fff !important; text-decoration: none !important;
-      box-shadow: 0 6px 20px rgba(37, 99, 235, .38);
-      font-family: -apple-system, 'Microsoft YaHei', sans-serif;
-      transition: transform .15s ease, box-shadow .15s ease;
-    }}
-    #dsh-back-home:hover {{
-      transform: translateY(-1px);
-      box-shadow: 0 10px 28px rgba(37, 99, 235, .5);
-    }}
-    @media (max-width: 640px) {{
-      #dsh-back-home {{ top: 8px; right: 60px; padding: 6px 12px; font-size: 12px; }}
-    }}
-    </style>
-    <a id="dsh-back-home" href="{WORKBENCH_URL}" target="_self">↩ 返回工作台</a>
-    """,
+    f'<div style="display:flex;justify-content:flex-end;margin:-8px 0 4px">'
+    f'<a href="{WORKBENCH_URL}" target="_self" '
+    f'style="font-size:12px;color:#2563eb;text-decoration:none;'
+    f'border:1px solid rgba(37,99,235,.25);background:rgba(37,99,235,.06);'
+    f'padding:5px 14px;border-radius:999px">← 返回新版工作台</a></div>',
     unsafe_allow_html=True,
 )
 

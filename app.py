@@ -66,8 +66,8 @@ except Exception:
 
 load_dotenv()
 
-# 新版工作台地址（以后换域名只需改 .env 里的 WORKBENCH_URL）
-WORKBENCH_URL = os.getenv("WORKBENCH_URL", "http://8.140.220.172:8000/app/")
+# 默认落地页（登录后先看到哪个模块）
+DEFAULT_PAGE = "🧾 批量发票识别台账"
 
 st.set_page_config(
     page_title="财务 AI 助手",
@@ -76,16 +76,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 ui.inject_css()
-
-# ---- 顶部一行：返回新版工作台（普通链接，不遮挡任何按钮）----
-st.markdown(
-    f'<div style="display:flex;justify-content:flex-end;margin:-8px 0 4px">'
-    f'<a href="{WORKBENCH_URL}" target="_self" '
-    f'style="font-size:12px;color:#2563eb;text-decoration:none;'
-    f'border:1px solid rgba(37,99,235,.25);background:rgba(37,99,235,.06);'
-    f'padding:5px 14px;border-radius:999px">← 返回新版工作台</a></div>',
-    unsafe_allow_html=True,
-)
 
 
 # ==========================================
@@ -144,6 +134,8 @@ if not st.session_state.logged_in:
                         st.session_state.logged_in = True
                         st.session_state.current_user = user.get("username")
                         st.session_state.current_role = permissions.normalize_role(user.get("role"))
+                        # 清掉上一次登录选的模块，保证每次登录都先落在默认页
+                        st.session_state.pop("fin_page", None)
                         st.rerun()
                     else:
                         st.error("❌ 用户名或密码错误！")
@@ -170,14 +162,6 @@ with st.sidebar:
         unsafe_allow_html=True,
     )
 
-    # ---- 返回新版工作台（好看的界面）----
-    st.link_button("↩ 返回新版工作台", WORKBENCH_URL, width="stretch")
-    st.markdown(
-        '<div style="font-size:11px;opacity:.55;margin:2px 0 10px">'
-        "新版界面更适合手机和展示；本页功能最全</div>",
-        unsafe_allow_html=True,
-    )
-
     # ---- 权限：只显示当前角色能访问的页面 ----
     _role = permissions.normalize_role(st.session_state.current_role)
     _pages = permissions.allowed_pages(_role)
@@ -189,7 +173,21 @@ with st.sidebar:
             st.rerun()
         st.stop()
 
-    app_mode = st.radio("功能模块", _pages)
+    # 默认落地页：批量发票识别台账（角色没权限时退回第一个可访问页面）
+    _default_page = DEFAULT_PAGE if DEFAULT_PAGE in _pages else _pages[0]
+    _default_idx = _pages.index(_default_page)
+    _page_key = "fin_page"
+
+    # session_state 里存的值如果已不在可访问列表（比如改了角色），重置掉
+    if st.session_state.get(_page_key) not in _pages:
+        st.session_state[_page_key] = _default_page
+
+    # 侧边栏顶部：回到首页（默认页）
+    if st.button("🏠 回到首页", width="stretch"):
+        st.session_state[_page_key] = _default_page
+        st.rerun()
+
+    app_mode = st.radio("功能模块", _pages, index=_default_idx, key=_page_key)
 
     # 双保险：即使 session_state 被改，也不允许越权进入
     if not permissions.can_access(_role, app_mode):
@@ -202,7 +200,9 @@ with st.sidebar:
         f'可访问 {len(_pages)} 个页面 · 模型 {llm.describe()}</div>',
         unsafe_allow_html=True,
     )
-    st.link_button("↩ 返回新版工作台", WORKBENCH_URL, width="stretch")
+    if st.button("🏠 回到首页", width="stretch", key="back_home_bottom"):
+        st.session_state[_page_key] = _default_page
+        st.rerun()
     if st.button("🚪 退出登录", width="stretch"):
         st.session_state.logged_in = False
         st.rerun()

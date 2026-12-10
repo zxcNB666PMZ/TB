@@ -209,6 +209,29 @@ with st.sidebar:
 
 
 # ==========================================
+# 顶部横向导航（不依赖侧边栏是否展开）
+# ==========================================
+_nav_cols = st.columns([1] * max(1, len(_pages)))
+for _i, _page_name in enumerate(_pages):
+    _is_current = _page_name == app_mode
+    if _nav_cols[_i].button(
+        _page_name,
+        key=f"navtop_{_i}",
+        width="stretch",
+        type="primary" if _is_current else "secondary",
+        help="当前页面" if _is_current else f"切换到 {_page_name}",
+    ):
+        st.session_state[_page_key] = _page_name
+        st.rerun()
+
+st.markdown(
+    '<div style="font-size:11px;opacity:.5;margin:-6px 0 10px">'
+    "看不到左侧菜单时，点页面左上角的 ‹‹ 箭头可以展开</div>",
+    unsafe_allow_html=True,
+)
+
+
+# ==========================================
 # 异步执行工具
 # ==========================================
 def run_async(coro, timeout=60):

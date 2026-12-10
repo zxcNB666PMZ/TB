@@ -209,6 +209,44 @@ with st.sidebar:
 
 
 # ==========================================
+# 助手回答的明细展示（查询时间 / 筛选条件 / 发票列表）
+# ==========================================
+def _render_answer_detail(meta):  # noqa: D401
+    if not meta:
+        return
+    rows = meta.get("rows") or []
+    filters = meta.get("filters") or {}
+    filter_text = "；".join(f"{k}：{v}" for k, v in filters.items()) or "无"
+    queried_at = meta.get("queried_at") or ""
+
+    st.markdown(
+        f'<div style="background:#eef4ff;border:1px solid #c7dbff;border-radius:10px;'
+        f'padding:8px 12px;font-size:13px;color:#1e3a8a;margin:6px 0 8px">'
+        f"🕒 查询时间：{queried_at}　｜　🔎 筛选条件：{filter_text}　｜　"
+        f"📊 共 {meta.get('total_count', 0)} 条，合计 ¥{meta.get('total_amount', 0):,.2f}</div>",
+        unsafe_allow_html=True,
+    )
+
+    if rows:
+        df = pd.DataFrame(rows)
+        st.dataframe(df, width="stretch", hide_index=True)
+        with st.expander(f"🔍 点开查看 {len(rows)} 张发票明细"):
+            for r in rows[:100]:
+                st.markdown(
+                    f"- **{r.get('发票号码')}**　{r.get('开票日期')}　"
+                    f"{r.get('销售方名称') or '（缺销售方）'}　"
+                    f"¥{float(r.get('价税合计') or 0):,.2f}　"
+                    f"{r.get('发票类型') or ''}"
+                )
+            if len(rows) > 100:
+                st.caption(f"只展示前 100 条，共 {len(rows)} 条")
+
+    if meta.get("by_supplier"):
+        st.caption("按销售方汇总")
+        st.dataframe(pd.DataFrame(meta["by_supplier"]), width="stretch", hide_index=True)
+
+
+# ==========================================
 # 异步执行工具
 # ==========================================
 def run_async(coro, timeout=60):
@@ -444,6 +482,7 @@ if app_mode == "🤖 AI Agent 智能对话":
                 if outcome["error"]:
                     st.error(f"⚠️ {outcome['error']}")
                 st.write(outcome["answer"])
+                _render_answer_detail(outcome.get("meta"))
 
                 # 一键把这条回答推到飞书
                 c_push, c_copy = st.columns([1, 3])
@@ -477,6 +516,12 @@ elif app_mode == "🧾 批量发票识别台账":
 
         for i, file in enumerate(uploaded_invoices):
             text_content = ""
+            file_bytes = b""
+            try:
+                file_bytes = file.getvalue()
+            except Exception:
+                file_bytes = b""
+
             if file.name.lower().endswith(".pdf"):
                 try:
                     with pdfplumber.open(file) as pdf:
@@ -488,6 +533,16 @@ elif app_mode == "🧾 批量发票识别台账":
                 st.warning(f"文件 {file.name} 解析失败，已跳过。")
                 progress_bar.progress((i + 1) / len(uploaded_invoices))
                 continue
+
+            # 原件存档（识别成功与否都保留 PDF）
+            archive_path = ""
+            if file_bytes:
+                try:
+                    import storage
+
+                    archive_path = storage.save_pdf("invoices", file.name, file_bytes)
+                except Exception as e:
+                    print(f"[invoice] 原件存档失败: {e}", flush=True)
 
             prompt = f"""
             你是一个专业的财务票据识别助手。请从以下发票文本中提取关键信息，并严格返回 JSON 格式：
@@ -512,6 +567,8 @@ elif app_mode == "🧾 批量发票识别台账":
 
                 # 规范化 + 校验（金额千分位、日期格式、缺字段都会在这里处理）
                 record = invoice_parser.clean_invoice_record(data)
+                if archive_path:
+                    record["原件路径"] = archive_path
                 problems = invoice_parser.validate_invoice_record(record)
                 record["_问题"] = problems
                 invoice_data_list.append(record)
@@ -604,6 +661,21 @@ elif app_mode == "🏦 银行回单识别":
             progress = st.progress(0.0, text="正在识别…")
             for idx, f in enumerate(up_receipts):
                 text = ""
+                file_bytes = b""
+                try:
+                    file_bytes = f.getvalue()
+                except Exception:
+                    file_bytes = b""
+
+                if file_bytes:
+                    try:
+                        import storage
+
+                        archive_path = storage.save_pdf("receipts", f.name, file_bytes)
+                    except Exception as e:
+                        archive_path = ""
+                        print(f"[receipt] 原件存档失败: {e}", flush=True)
+
                 try:
                     with pdfplumber.open(f) as pdf:
                         text = "".join((page.extract_text() or "") for page in pdf.pages)
@@ -620,6 +692,8 @@ elif app_mode == "🏦 银行回单识别":
                     raw = llm.parse_json_reply(reply, default={})
                     raw["文件名"] = f.name
                     record = receipt_parser.clean_receipt_record(raw)
+                    if archive_path:
+                        record["原件路径"] = archive_path
                     record["_问题"] = receipt_parser.validate_receipt_record(record)
                     receipts.append(record)
                 except Exception as e:
@@ -700,6 +774,100 @@ elif app_mode == "🏦 银行回单识别":
         )
     else:
         st.info("还没有回单数据，先在上面上传银行回单 PDF。")
+
+
+# ==========================================
+# 模块二·六：发票回单对账
+# ==========================================
+elif app_mode == "🔗 发票回单对账":
+    ui.hero(
+        "发票回单对账",
+        "把发票、银行回单、流水三方核对：金额相等且日期接近的回单会自动匹配到发票。",
+    )
+
+    try:
+        summary = db.reconcile_summary()
+    except Exception as e:
+        st.error(f"读取对账数据失败：{e}")
+        summary = None
+
+    if summary:
+        c1, c2, c3 = st.columns(3)
+        c1.metric("发票", f"{summary['invoices']['count']} 张", f"¥{summary['invoices']['amount']:,.2f}")
+        c2.metric(
+            "银行回单",
+            f"{summary['receipts']['count']} 张",
+            f"已匹配 {summary['receipts']['matched']} / 未匹配 {summary['receipts']['unmatched']}",
+        )
+        c3.metric(
+            "流水", f"{summary['transactions']['count']} 条", f"¥{summary['transactions']['amount']:,.2f}"
+        )
+
+    st.markdown("---")
+    day_window = st.slider("日期容差（天）：回单日期与开票日期相差多少天内算作同一笔", 0, 10, 3)
+    if st.button("🔁 执行自动对账", type="primary", width="stretch"):
+        try:
+            res = db.reconcile_receipts(day_window=day_window)
+            st.success(f"本次新匹配 {res['matched_count']} 条回单")
+            if res["matched"]:
+                st.dataframe(pd.DataFrame(res["matched"]), width="stretch", hide_index=True)
+            st.rerun()
+        except Exception as e:
+            st.error(f"对账失败：{e}")
+
+    st.markdown("---")
+    try:
+        receipt_rows = db.list_receipts(limit=1000)
+    except Exception:
+        receipt_rows = []
+
+    matched_rows = [r for r in receipt_rows if (r.get("对账状态") or "") == "已匹配"]
+    unmatched_receipts = [r for r in receipt_rows if (r.get("对账状态") or "") != "已匹配"]
+
+    matched_invoice_nos = {r.get("发票号码") for r in matched_rows if r.get("发票号码")}
+    try:
+        all_inv = db.all_invoices()
+    except Exception:
+        all_inv = []
+    unmatched_invoices = [
+        r
+        for r in all_inv
+        if r.get("发票号码") not in matched_invoice_nos
+        and not str(r.get("发票号码") or "").startswith(("FAKE", "WEB", "NAV"))
+    ]
+
+    t1, t2, t3 = st.tabs(
+        [f"✅ 已匹配（{len(matched_rows)}）", f"⚠️ 未匹配回单（{len(unmatched_receipts)}）",
+         f"📄 未匹配发票（{len(unmatched_invoices)}）"]
+    )
+
+    with t1:
+        if matched_rows:
+            df_m = pd.DataFrame(matched_rows)[
+                ["交易日期", "回单编号", "金额", "发票号码", "付款方名称", "收款方名称"]
+            ]
+            st.dataframe(df_m, width="stretch", hide_index=True)
+        else:
+            st.info("还没有匹配上的回单，点上面的「执行自动对账」。")
+
+    with t2:
+        if unmatched_receipts:
+            df_u = pd.DataFrame(unmatched_receipts)[
+                ["交易日期", "回单编号", "付款方名称", "收款方名称", "金额", "用途"]
+            ]
+            st.dataframe(df_u, width="stretch", hide_index=True)
+        else:
+            st.success("所有回单都已匹配 ✅")
+
+    with t3:
+        if unmatched_invoices:
+            df_i = pd.DataFrame(unmatched_invoices)[
+                ["发票号码", "开票日期", "销售方名称", "价税合计"]
+            ]
+            st.dataframe(df_i, width="stretch", hide_index=True)
+            st.caption("这些发票还没有对应的银行回单，可能是未付款、或个人垫付待报销。")
+        else:
+            st.success("所有发票都有对应回单 ✅")
 
 
 # ==========================================

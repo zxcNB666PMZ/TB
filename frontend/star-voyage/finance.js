@@ -575,7 +575,7 @@
     loadChatHistory();
   }
 
-  function appendMsg(role, text, tools) {
+  function appendMsg(role, text, tools, meta) {
     const log = $("#fin-chatlog");
     if (!log) return;
     const div = document.createElement("div");
@@ -583,9 +583,51 @@
     const toolHtml = tools && tools.length
       ? `<div class="tools">调用工具：${tools.map((t) => esc(t.name)).join("、")}</div>` : "";
     div.innerHTML = `<div class="who">${role === "user" ? "我" : "AI 助手"}</div>
-      <div class="bubble">${esc(text)}</div>${toolHtml}`;
+      <div class="bubble">${esc(text)}</div>${toolHtml}${renderMeta(meta)}`;
     log.append(div);
     log.scrollTop = log.scrollHeight;
+  }
+
+  /** 回答下方的结构化卡片：查询时间 / 筛选条件 / 明细（可展开） */
+  function renderMeta(meta) {
+    if (!meta) return "";
+    const filters = Object.entries(meta.filters || {})
+      .map(([k, v]) => `${k}：${esc(String(v))}`)
+      .join("；") || "无";
+    const rows = meta.rows || [];
+    const rowsHtml = rows
+      .map(
+        (r) => `<details class="fin-detail">
+          <summary>
+            <b>${esc(r["发票号码"] || "")}</b>
+            ${esc(r["开票日期"] || "")}
+            ${esc(r["销售方名称"] || "（缺销售方）")}
+            <span class="num">${money(r["价税合计"])}</span>
+          </summary>
+          <div class="fin-detailbody">
+            发票号码：${esc(r["发票号码"] || "—")}<br>
+            开票日期：${esc(r["开票日期"] || "—")}<br>
+            销售方：${esc(r["销售方名称"] || "—")}<br>
+            购买方：${esc(r["购买方名称"] || "—")}<br>
+            金额：${money(r["价税合计"])}<br>
+            类型：${esc(r["发票类型"] || "—")}
+          </div>
+        </details>`
+      )
+      .join("");
+
+    return `<div class="fin-metacard">
+      <div class="fin-metaline">🕒 查询时间：${esc(meta.queried_at || "")}　｜　
+        🔎 筛选条件：${filters}　｜　
+        📊 ${meta.total_count || 0} 条 · ¥${Number(meta.total_amount || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2 })}</div>
+      ${rowsHtml ? `<div class="fin-detailwrap">${rowsHtml}</div>` : ""}
+      ${(meta.by_supplier || []).length
+        ? `<div class="fin-metasub">按销售方：${meta.by_supplier
+            .slice(0, 6)
+            .map((s) => `${esc(s.name)}（${s.count} 张 ¥${Number(s.amount).toLocaleString("zh-CN")}）`)
+            .join("　")}</div>`
+        : ""}
+    </div>`;
   }
 
   async function loadChatHistory() {
@@ -615,7 +657,7 @@
     btn.textContent = "思考中…";
     try {
       const r = await api("/api/chat", { method: "POST", body: JSON.stringify({ message: text }) });
-      appendMsg("assistant", r.answer, r.tools);
+      appendMsg("assistant", r.answer, r.tools, r.meta);
       if (r.error) notify("模型提示：" + r.error);
     } catch (e) {
       appendMsg("assistant", "出错了：" + e.message);

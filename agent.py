@@ -30,7 +30,7 @@ SYSTEM_PROMPT = (
     "5) 需要四则运算时调用 calculator，不要心算。"
     "6) 回答口语化、适合手机阅读；金额保留两位小数；不要罗列无关字段。"
     "7) 不要把“发票”“总额”这类通用词当公司名去查。"
-    "8) 【关键】任何涉及数量、金额、合计、汇总的问题，都必须重新调用工具获取最新数据；"
+    "8) 【关键】只要用户问发票、某家公司、金额、数量、汇总、明细，必须调用工具查询；"
     "历史对话里出现过的数字一律视为过期，禁止直接沿用，也禁止说“还是多少多少”。"
 )
 
@@ -39,12 +39,32 @@ import re as _re
 
 _LIVE_DATA_PATTERN = _re.compile(
     r"多少|几张|几个|几笔|总数|总量|总和|合计|总额|总金额|金额|汇总|统计|排名|最多|最少|报销|"
+    r"查|搜|找|列出|哪些|明细|清单|看看|看一下|一下|发票|流水|回单|对账|"
     r"一共|共有|覆盖|本月|今天|最近"
 )
 
 # ==========================================
 # 工具实现
 # ==========================================
+import threading
+from datetime import datetime as _dt
+
+_meta_local = threading.local()
+
+
+def _set_meta(payload):
+    """记录本次工具调用的结构化结果（供前端展示明细）"""
+    _meta_local.value = payload
+
+
+def _get_meta():
+    return getattr(_meta_local, "value", None)
+
+
+def _now_str():
+    return _dt.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def invoice_overview():
     """总览：总张数、总金额、按销售方分组"""
     try:
@@ -69,6 +89,32 @@ def invoice_overview():
         f"  {k}：{v['n']} 张，{v['amt']:.2f} 元"
         for k, v in sorted(detail.items(), key=lambda x: -x[1]["amt"])
     )
+
+    _set_meta(
+        {
+            "type": "invoice_overview",
+            "queried_at": _now_str(),
+            "filters": {"查询范围": "全部发票"},
+            "total_count": len(rows),
+            "total_amount": round(total, 2),
+            "by_supplier": [
+                {"name": k, "count": v["n"], "amount": round(v["amt"], 2)}
+                for k, v in sorted(detail.items(), key=lambda x: -x[1]["amt"])
+            ],
+            "rows": [
+                {
+                    "发票号码": r.get("发票号码"),
+                    "开票日期": str(r.get("开票日期") or ""),
+                    "销售方名称": r.get("销售方名称"),
+                    "购买方名称": r.get("购买方名称"),
+                    "价税合计": float(r.get("价税合计") or 0),
+                    "发票类型": r.get("发票类型"),
+                }
+                for r in rows[:100]
+            ],
+        }
+    )
+
     return (
         f"数据库共有 {len(rows)} 张发票，价税合计 {total:.2f} 元。\n"
         f"按销售方分组：\n{lines}"
@@ -106,6 +152,32 @@ def query_invoice_db(supplier_name):
         f"  {k}：{v['n']} 张，{v['amt']:.2f} 元"
         for k, v in sorted(detail.items(), key=lambda x: -x[1]["amt"])
     )
+
+    _set_meta(
+        {
+            "type": "invoice_query",
+            "queried_at": _now_str(),
+            "filters": {"销售方关键词": name},
+            "total_count": len(rows),
+            "total_amount": round(total, 2),
+            "by_supplier": [
+                {"name": k, "count": v["n"], "amount": round(v["amt"], 2)}
+                for k, v in sorted(detail.items(), key=lambda x: -x[1]["amt"])
+            ],
+            "rows": [
+                {
+                    "发票号码": r.get("发票号码"),
+                    "开票日期": str(r.get("开票日期") or ""),
+                    "销售方名称": r.get("销售方名称"),
+                    "购买方名称": r.get("购买方名称"),
+                    "价税合计": float(r.get("价税合计") or 0),
+                    "发票类型": r.get("发票类型"),
+                }
+                for r in rows[:100]
+            ],
+        }
+    )
+
     return f"找到与“{name}”相关的发票共 {len(rows)} 张，价税合计 {total:.2f} 元。\n按销售方拆分：\n{lines}"
 
 
@@ -367,6 +439,9 @@ def run(conversation_key, user_text, channel="web", max_steps=5,
     handlers = dict(_HANDLERS)
     handlers.update(extra_handlers or {})
 
+    # 每次对话开始清空结构化结果，避免串到上一轮
+    _set_meta(None)
+
     trace = []
     try:
         history = db.load_chat(conversation_key, limit=history_limit)
@@ -464,4 +539,4 @@ def run(conversation_key, user_text, channel="web", max_steps=5,
     except Exception as exc:
         print(f"[agent] 保存回答失败: {exc}", flush=True)
 
-    return {"answer": answer, "tools": trace, "error": error}
+    return {"answer": answer, "tools": trace, "error": error, "meta": _get_meta()}

@@ -404,8 +404,11 @@ def query_invoices(name):
     pattern = "%" + _like_escape(keyword) + "%"
 
     with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cols = (
+            '"发票号码", "开票日期", "价税合计", "购买方名称", "销售方名称", "发票类型", "原件路径"'
+        )
         cur.execute(
-            'SELECT "价税合计", "购买方名称", "销售方名称" FROM invoices '
+            f'SELECT {cols} FROM invoices '
             'WHERE "购买方名称" ILIKE %s OR "销售方名称" ILIKE %s',
             (pattern, pattern),
         )
@@ -420,19 +423,29 @@ def query_invoices(name):
             existing_names = [r["s"] for r in cur.fetchall()]
             aliases = [n for n in existing_names if invoice_parser.same_supplier(keyword, n)]
 
-            found = {(r.get("销售方名称"), r.get("购买方名称"), str(r.get("价税合计"))) for r in rows}
+            def _key(item):
+                # 优先用发票号码去重；没有号码时退回字段组合
+                if item.get("发票号码"):
+                    return item["发票号码"]
+                return (
+                    item.get("销售方名称"),
+                    item.get("购买方名称"),
+                    str(item.get("价税合计")),
+                    str(item.get("开票日期")),
+                )
+
+            found = {_key(r) for r in rows}
             extra = [n for n in aliases if not any(r.get("销售方名称") == n for r in rows)]
             if extra:
                 cur.execute(
-                    'SELECT "价税合计", "购买方名称", "销售方名称" FROM invoices '
-                    'WHERE "销售方名称" = ANY(%s)',
+                    f'SELECT {cols} FROM invoices WHERE "销售方名称" = ANY(%s)',
                     (extra,),
                 )
                 for r in cur.fetchall():
                     item = dict(r)
-                    key = (item.get("销售方名称"), item.get("购买方名称"), str(item.get("价税合计")))
-                    if key not in found:
-                        found.add(key)
+                    k = _key(item)
+                    if k not in found:
+                        found.add(k)
                         rows.append(item)
 
         samples = []
@@ -478,6 +491,25 @@ def all_invoices():
 INVOICE_COLS = ["发票号码", "开票日期", "购买方名称", "销售方名称", "价税合计", "发票类型", "文件名"]
 
 
+def ensure_file_columns():
+    """给发票/回单表补上「原件路径」字段（老库升级用，可重复执行）"""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute('ALTER TABLE invoices ADD COLUMN IF NOT EXISTS "原件路径" TEXT')
+        cur.execute(
+            "SELECT 1 FROM information_schema.tables "
+            "WHERE table_schema='public' AND table_name='bank_receipts'"
+        )
+        if cur.fetchone():
+            cur.execute('ALTER TABLE bank_receipts ADD COLUMN IF NOT EXISTS "原件路径" TEXT')
+
+
+def set_invoice_file(invoice_no, path):
+    if not invoice_no or not path:
+        return
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute('UPDATE invoices SET "原件路径"=%s WHERE "发票号码"=%s', (path, invoice_no))
+
+
 def upsert_invoices(records):
     """
     批量写入发票，按发票号码去重（有则更新，无则插入）。
@@ -486,6 +518,7 @@ def upsert_invoices(records):
     """
     if not records:
         return 0
+    ensure_file_columns()
 
     # 同一批次里发票号码可能重复，先合并，避免 ON CONFLICT 报错；顺便丢掉无号码的
     seen = {}
@@ -508,10 +541,11 @@ def upsert_invoices(records):
             _num(r.get("价税合计")),
             r.get("发票类型"),
             r.get("文件名"),
+            r.get("原件路径"),
         ))
 
     sql = (
-        'INSERT INTO invoices ("发票号码","开票日期","购买方名称","销售方名称","价税合计","发票类型","文件名") '
+        'INSERT INTO invoices ("发票号码","开票日期","购买方名称","销售方名称","价税合计","发票类型","文件名","原件路径") '
         "VALUES %s "
         'ON CONFLICT ("发票号码") DO UPDATE SET '
         '"开票日期" = EXCLUDED."开票日期", '
@@ -519,7 +553,8 @@ def upsert_invoices(records):
         '"销售方名称" = EXCLUDED."销售方名称", '
         '"价税合计" = EXCLUDED."价税合计", '
         '"发票类型" = EXCLUDED."发票类型", '
-        '"文件名" = EXCLUDED."文件名"'
+        '"文件名" = EXCLUDED."文件名", '
+        '"原件路径" = COALESCE(EXCLUDED."原件路径", invoices."原件路径")'
     )
 
     with get_conn() as conn, conn.cursor() as cur:
@@ -720,7 +755,7 @@ def search_invoices(keyword="", limit=200, only_missing=False):
     """台账列表：关键词模糊搜索，可只看缺销售方的"""
     kw = (keyword or "").strip()
     sql = (
-        'SELECT id,"发票号码","开票日期","购买方名称","销售方名称","价税合计","发票类型" '
+        'SELECT id,"发票号码","开票日期","购买方名称","销售方名称","价税合计","发票类型","原件路径" '
         "FROM invoices WHERE 1=1"
     )
     params = []
@@ -826,6 +861,7 @@ def ensure_receipts_schema():
                     "用途" TEXT,
                     "摘要" TEXT,
                     "文件名" TEXT,
+                    "原件路径" TEXT,
                     "发票号码" TEXT,
                     "对账状态" TEXT DEFAULT '未匹配',
                     created_at TIMESTAMPTZ DEFAULT now()
@@ -861,13 +897,14 @@ def upsert_receipts(records):
                 r.get("用途") or None,
                 r.get("摘要") or None,
                 r.get("文件名") or None,
+                r.get("原件路径") or None,
             )
         )
 
     sql = """
         INSERT INTO bank_receipts
             ("回单编号", "交易日期", "付款方名称", "付款方账号",
-             "收款方名称", "收款方账号", "金额", "用途", "摘要", "文件名")
+             "收款方名称", "收款方账号", "金额", "用途", "摘要", "文件名", "原件路径")
         VALUES %s
         ON CONFLICT ("回单编号") DO UPDATE SET
             "交易日期" = EXCLUDED."交易日期",
@@ -878,7 +915,8 @@ def upsert_receipts(records):
             "金额" = EXCLUDED."金额",
             "用途" = EXCLUDED."用途",
             "摘要" = EXCLUDED."摘要",
-            "文件名" = EXCLUDED."文件名"
+            "文件名" = EXCLUDED."文件名",
+            "原件路径" = COALESCE(EXCLUDED."原件路径", bank_receipts."原件路径")
     """
     with get_conn() as conn, conn.cursor() as cur:
         execute_values(cur, sql, rows)
@@ -890,7 +928,7 @@ def list_receipts(keyword="", limit=300):
     kw = (keyword or "").strip()
     sql = (
         'SELECT id, "回单编号", "交易日期", "付款方名称", "收款方名称", '
-        '"金额", "用途", "摘要", "对账状态", "发票号码" FROM bank_receipts WHERE 1=1'
+        '"金额", "用途", "摘要", "对账状态", "发票号码", "原件路径" FROM bank_receipts WHERE 1=1'
     )
     params = []
     if kw:
@@ -936,6 +974,143 @@ def delete_receipts_by_ids(ids):
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM bank_receipts WHERE id = ANY(%s)", (ids,))
         return cur.rowcount
+
+
+def reconcile_receipts(day_window=3, amount_tolerance=0.01):
+    """
+    发票 ↔ 银行回单 自动对账：
+      金额相等（±0.01）+ 日期相差 ≤ day_window 天 → 标记回单为已匹配，并写回发票号码
+    返回本次匹配明细和剩余未匹配清单。
+    """
+    ensure_receipts_schema()
+    ensure_file_columns()
+
+    matched = []
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT id, "回单编号", "交易日期", "付款方名称", "收款方名称", "金额"
+            FROM bank_receipts
+            WHERE coalesce("对账状态", '未匹配') = '未匹配'
+            ORDER BY "交易日期" NULLS LAST, id
+            """
+        )
+        receipts = [dict(r) for r in cur.fetchall()]
+
+        for rc in receipts:
+            amount = float(rc.get("金额") or 0)
+            if amount <= 0:
+                continue
+
+            cur.execute(
+                """
+                SELECT "发票号码", "开票日期", "销售方名称", "价税合计"
+                FROM invoices
+                WHERE abs(coalesce("价税合计", 0) - %s) <= %s
+                  AND "开票日期" IS NOT NULL
+                  AND %s IS NOT NULL
+                  AND abs("开票日期" - %s::date) <= %s
+                ORDER BY abs("开票日期" - %s::date), id
+                LIMIT 1
+                """,
+                (
+                    amount, amount_tolerance,
+                    rc.get("交易日期"), rc.get("交易日期"), day_window,
+                    rc.get("交易日期"),
+                ),
+            )
+            hit = cur.fetchone()
+            if not hit:
+                continue
+
+            cur.execute(
+                'UPDATE bank_receipts SET "对账状态"=%s, "发票号码"=%s WHERE id=%s',
+                ("已匹配", hit["发票号码"], rc["id"]),
+            )
+            matched.append(
+                {
+                    "回单编号": rc["回单编号"],
+                    "回单日期": str(rc.get("交易日期") or ""),
+                    "回单金额": amount,
+                    "发票号码": hit["发票号码"],
+                    "开票日期": str(hit.get("开票日期") or ""),
+                    "销售方名称": hit.get("销售方名称"),
+                }
+            )
+
+        # 未匹配回单
+        cur.execute(
+            'SELECT "回单编号", "交易日期", "付款方名称", "收款方名称", "金额" '
+            'FROM bank_receipts WHERE coalesce("对账状态", \'未匹配\') <> \'已匹配\' '
+            'ORDER BY "交易日期" DESC NULLS LAST LIMIT 100'
+        )
+        unmatched_receipts = [
+            {
+                "回单编号": r["回单编号"],
+                "交易日期": str(r.get("交易日期") or ""),
+                "付款方": r.get("付款方名称"),
+                "收款方": r.get("收款方名称"),
+                "金额": float(r.get("金额") or 0),
+            }
+            for r in cur.fetchall()
+        ]
+
+        # 未匹配发票（本月内、且没有对应回单的）
+        cur.execute(
+            """
+            SELECT i."发票号码", i."开票日期", i."销售方名称", i."价税合计"
+            FROM invoices i
+            WHERE NOT EXISTS (
+                SELECT 1 FROM bank_receipts b WHERE b."发票号码" = i."发票号码"
+            )
+            AND i."发票号码" NOT LIKE 'FAKE%'
+            AND i."发票号码" NOT LIKE 'WEB%'
+            AND i."发票号码" NOT LIKE 'NAV%'
+            ORDER BY i."开票日期" DESC NULLS LAST, i.id DESC
+            LIMIT 100
+            """
+        )
+        unmatched_invoices = [
+            {
+                "发票号码": r["发票号码"],
+                "开票日期": str(r.get("开票日期") or ""),
+                "销售方名称": r.get("销售方名称"),
+                "价税合计": float(r.get("价税合计") or 0),
+            }
+            for r in cur.fetchall()
+        ]
+
+    return {
+        "matched": matched,
+        "matched_count": len(matched),
+        "unmatched_receipts": unmatched_receipts,
+        "unmatched_invoices": unmatched_invoices,
+    }
+
+
+def reconcile_summary():
+    """对账总览：发票 / 回单 / 流水 三方数量与金额"""
+    ensure_receipts_schema()
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute('SELECT count(*) AS c, coalesce(sum("金额"),0) AS s, '
+                    'count(*) FILTER (WHERE "对账状态"=\'已匹配\') AS m FROM bank_receipts')
+        rc = dict(cur.fetchone())
+        cur.execute('SELECT count(*) AS c, coalesce(sum("价税合计"),0) AS s FROM invoices '
+                    'WHERE "发票号码" NOT LIKE \'FAKE%\' AND "发票号码" NOT LIKE \'WEB%\' '
+                    'AND "发票号码" NOT LIKE \'NAV%\'')
+        iv = dict(cur.fetchone())
+        cur.execute('SELECT count(*) AS c, coalesce(sum("金额"),0) AS s FROM transactions')
+        tx = dict(cur.fetchone())
+    return {
+        "invoices": {"count": int(iv["c"]), "amount": float(iv["s"])},
+        "receipts": {
+            "count": int(rc["c"]),
+            "amount": float(rc["s"]),
+            "matched": int(rc["m"]),
+            "unmatched": int(rc["c"]) - int(rc["m"]),
+        },
+        "transactions": {"count": int(tx["c"]), "amount": float(tx["s"])},
+    }
 
 
 # ==========================================

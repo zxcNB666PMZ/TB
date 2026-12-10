@@ -15,7 +15,7 @@ header{margin:0 3.5%;padding:15px 26px;display:flex;align-items:center;gap:35px;
 .workspace-actions{display:flex;justify-content:flex-end;gap:10px;margin:16px 5% 0}.workspace-actions button,.immersion-exit{padding:7px 17px;border-radius:22px;font-size:12px}.task{cursor:default;gap:8px}.task .label{min-width:0;flex:1;overflow-wrap:anywhere;cursor:pointer}.task-actions{display:flex;gap:5px;margin-left:auto}.task-actions button{padding:4px 7px;border-radius:8px;font-size:11px;white-space:nowrap}.empty-tasks{color:var(--muted);font-size:13px;padding:15px 0}.backup-actions{display:grid;gap:12px;margin:22px 0}.backup-actions button{width:100%;text-align:left;padding:14px}.dialog-copy{color:var(--muted);font-size:13px;overflow-wrap:anywhere}.danger{color:#ffd2c9}#undo-delete{color:var(--gold)}.task-editor-error,.backup-error{color:#ffd2c9;font-size:13px}.task-editor-error:empty,.backup-error:empty{display:none}#immersion{display:none}body.immersed>header,body.immersed>.workspace-actions,body.immersed>main,body.immersed>footer{display:none}body.immersed #immersion{display:flex;min-height:100svh;padding:28px 6% 35px;flex-direction:column;align-items:center;justify-content:flex-end;gap:22px}body.immersed .veil{background:linear-gradient(180deg,#2019300a 40%,#2019309c)}.immersion-exit{position:absolute;top:24px;right:5%;background:#30233eac;backdrop-filter:blur(15px)}.immersion-title{font:24px 'SimSun',serif;letter-spacing:5px;margin:0;text-shadow:0 2px 16px #201930}.immersion-clock .timer{background:#30233e80;backdrop-filter:blur(16px);width:190px;height:190px;margin:0}.immersion-music{width:min(680px,100%)}.immersion-music .statusbar{margin:0}.immersion-music .progresslabel,.immersion-music .progress{display:none}.immersion-music .wave{margin-left:auto}.immersion-help{font-size:11px;color:var(--muted);margin:0}.task-editor-error:focus,.backup-error:focus{outline:none}@media(max-width:650px){.workspace-actions{justify-content:center;flex-wrap:wrap}.task{padding:12px 9px;flex-wrap:wrap}.task .label{font-size:12px}.task-actions button{padding:5px 7px}.immersion-title{font-size:21px}body.immersed #immersion{gap:18px}.immersion-clock .timer{width:170px;height:170px}.immersion-music .statusbar{flex-wrap:nowrap}.immersion-music .wave{gap:3px}}
 </style>
 <link rel="stylesheet" href="./audit-radar.css">
-<link rel="stylesheet" href="./finance.css?v=2026121001">
+<link rel="stylesheet" href="./finance.css?v=2026121003">
 </head>
 <body>
 <div class="wallpaper" aria-hidden="true"></div><div class="veil" aria-hidden="true"></div>
@@ -122,6 +122,6 @@ $('#immerse-open').onclick=()=>setImmersion(true);$('#immerse-close').onclick=()
 })();
 </script>
 <script>const radarLink=document.createElement('a');radarLink.className='radar-page-link';radarLink.href='./audit.html';radarLink.textContent='审计雷达 ↗';document.querySelector('header nav').after(radarLink);</script>
-<script src="./finance.js?v=2026121001"></script>
+<script src="./finance.js?v=2026121003"></script>
 </body>
 </html>

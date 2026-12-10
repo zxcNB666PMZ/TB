@@ -265,6 +265,15 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
             results.append({"file": name, "error": "只支持 PDF 文件"})
             continue
 
+        # 原件一律落盘保存（识别失败也保留）
+        archive = ""
+        try:
+            import storage
+
+            archive = storage.save_pdf("invoices", name, raw)
+        except Exception as exc:
+            print(f"[extract] 原件存档失败 {name}: {exc}", flush=True)
+
         try:
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
                 text = "".join((page.extract_text() or "") for page in pdf.pages)
@@ -288,8 +297,11 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
             continue
 
         data["文件名"] = name
+        data["原件路径"] = archive
         try:
             record = invoice_parser.clean_invoice_record(data)
+            if archive:
+                record["原件路径"] = archive
             problems = invoice_parser.validate_invoice_record(record)
         except Exception as exc:
             results.append({"file": name, "error": f"字段清洗失败：{exc}"})
@@ -406,6 +418,7 @@ def chat(payload: dict, user=Depends(current_user)):
         "answer": outcome["answer"],
         "tools": [{"name": t["name"], "args": t["args"]} for t in outcome["tools"]],
         "error": outcome["error"],
+        "meta": outcome.get("meta"),
     }
 
 
@@ -683,6 +696,56 @@ def rag_status(user=Depends(current_user)):
 
 
 # ==========================================
+# 三方对账：发票 ↔ 回单 ↔ 流水
+# ==========================================
+@app.get("/api/recon/summary")
+def recon_summary(user=Depends(current_user)):
+    try:
+        return db.reconcile_summary()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/recon/run")
+def recon_run(payload: dict | None = None, user=Depends(current_user)):
+    """执行自动对账：金额相等 + 日期相差不超过 N 天"""
+    payload = payload or {}
+    try:
+        day_window = int(payload.get("day_window") or 3)
+        result = db.reconcile_receipts(day_window=max(0, min(day_window, 30)))
+        result["summary"] = db.reconcile_summary()
+        return result
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ==========================================
+# 原件存档：下载 / 统计
+# ==========================================
+@app.get("/api/files")
+def download_file(path: str = Query(default=""), user=Depends(current_user)):
+    """按数据库里的相对路径取回 PDF 原件（已防目录穿越）"""
+    import storage
+
+    abs_path = storage.resolve(path)
+    if not abs_path:
+        raise HTTPException(status_code=404, detail="原件不存在或已被清理")
+
+    from fastapi.responses import FileResponse
+
+    return FileResponse(
+        abs_path, media_type="application/pdf", filename=os.path.basename(abs_path)
+    )
+
+
+@app.get("/api/files/stats")
+def file_stats(user=Depends(current_user)):
+    import storage
+
+    return storage.stats()
+
+
+# ==========================================
 # 银行回单：识别 / 入库 / 查询
 # ==========================================
 @app.post("/api/receipts/extract")
@@ -714,6 +777,15 @@ def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_u
             results.append({"file": name, "error": "只支持 PDF 文件"})
             continue
 
+        # 原件一律落盘保存（识别失败也保留）
+        archive = ""
+        try:
+            import storage
+
+            archive = storage.save_pdf("receipts", name, raw)
+        except Exception as exc:
+            print(f"[receipts] 原件存档失败 {name}: {exc}", flush=True)
+
         try:
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
                 text = "".join((page.extract_text() or "") for page in pdf.pages)
@@ -737,8 +809,11 @@ def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_u
             continue
 
         data["文件名"] = name
+        data["原件路径"] = archive
         try:
             record = receipt_parser.clean_receipt_record(data)
+            if archive:
+                record["原件路径"] = archive
             problems = receipt_parser.validate_receipt_record(record)
         except Exception as exc:
             results.append({"file": name, "error": f"字段清洗失败：{exc}"})

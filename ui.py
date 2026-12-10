@@ -19,19 +19,26 @@ html, body, [class*="css"] {
     max-width: 1200px;
 }
 
-/* ---------- 隐藏 Streamlit 默认元素（但保留侧边栏展开按钮！）---------- */
+/* ---------- 只隐藏菜单和页脚，header 保留（侧边栏按钮在这里）---------- */
 #MainMenu, footer { visibility: hidden; height: 0; }
-header[data-testid="stHeader"] {
-    background: transparent;
-    height: auto;
+
+/* 侧边栏展开/收起按钮：1.65 的标识是 stSidebarCollapseButton */
+[data-testid="stSidebarCollapseButton"] {
+    visibility: visible !important;
+    display: flex !important;
+    opacity: 1 !important;
+    z-index: 999999;
 }
-/* 工具栏（Deploy / Running 等）隐藏，但侧边栏折叠控件必须可见 */
-header[data-testid="stHeader"] [data-testid="stToolbar"] { visibility: hidden; }
-/* 侧边栏折叠后，展开按钮必须可见可点 */
 [data-testid="stSidebarCollapsedControl"] {
     visibility: visible !important;
     display: flex !important;
+    opacity: 1 !important;
     z-index: 999999;
+}
+/* 侧边栏本身必须可见 */
+[data-testid="stSidebar"] {
+    visibility: visible !important;
+    display: block !important;
 }
 
 /* ---------- 侧边栏 ---------- */

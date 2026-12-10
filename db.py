@@ -797,6 +797,148 @@ def delete_transactions_by_ids(ids):
 
 
 # ==========================================
+# 银行回单
+# ==========================================
+_receipts_ready = False
+_receipts_lock = threading.Lock()
+
+
+def ensure_receipts_schema():
+    """建银行回单表（可重复执行，线程安全）"""
+    global _receipts_ready
+    if _receipts_ready:
+        return
+    with _receipts_lock:
+        if _receipts_ready:
+            return
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bank_receipts (
+                    id BIGSERIAL PRIMARY KEY,
+                    "回单编号" TEXT NOT NULL UNIQUE,
+                    "交易日期" DATE,
+                    "付款方名称" TEXT,
+                    "付款方账号" TEXT,
+                    "收款方名称" TEXT,
+                    "收款方账号" TEXT,
+                    "金额" NUMERIC(14,2),
+                    "用途" TEXT,
+                    "摘要" TEXT,
+                    "文件名" TEXT,
+                    "发票号码" TEXT,
+                    "对账状态" TEXT DEFAULT '未匹配',
+                    created_at TIMESTAMPTZ DEFAULT now()
+                )
+                """
+            )
+            cur.execute(
+                'CREATE INDEX IF NOT EXISTS idx_receipts_date ON bank_receipts ("交易日期" DESC)'
+            )
+            cur.execute(
+                'CREATE INDEX IF NOT EXISTS idx_receipts_amount ON bank_receipts ("金额")'
+            )
+        _receipts_ready = True
+
+
+def upsert_receipts(records):
+    """按回单编号 upsert，返回写入条数"""
+    ensure_receipts_schema()
+    if not records:
+        return 0
+
+    rows = []
+    for r in records:
+        rows.append(
+            (
+                r.get("回单编号"),
+                r.get("交易日期") or None,
+                r.get("付款方名称") or None,
+                r.get("付款方账号") or None,
+                r.get("收款方名称") or None,
+                r.get("收款方账号") or None,
+                r.get("金额"),
+                r.get("用途") or None,
+                r.get("摘要") or None,
+                r.get("文件名") or None,
+            )
+        )
+
+    sql = """
+        INSERT INTO bank_receipts
+            ("回单编号", "交易日期", "付款方名称", "付款方账号",
+             "收款方名称", "收款方账号", "金额", "用途", "摘要", "文件名")
+        VALUES %s
+        ON CONFLICT ("回单编号") DO UPDATE SET
+            "交易日期" = EXCLUDED."交易日期",
+            "付款方名称" = EXCLUDED."付款方名称",
+            "付款方账号" = EXCLUDED."付款方账号",
+            "收款方名称" = EXCLUDED."收款方名称",
+            "收款方账号" = EXCLUDED."收款方账号",
+            "金额" = EXCLUDED."金额",
+            "用途" = EXCLUDED."用途",
+            "摘要" = EXCLUDED."摘要",
+            "文件名" = EXCLUDED."文件名"
+    """
+    with get_conn() as conn, conn.cursor() as cur:
+        execute_values(cur, sql, rows)
+        return len(rows)
+
+
+def list_receipts(keyword="", limit=300):
+    ensure_receipts_schema()
+    kw = (keyword or "").strip()
+    sql = (
+        'SELECT id, "回单编号", "交易日期", "付款方名称", "收款方名称", '
+        '"金额", "用途", "摘要", "对账状态", "发票号码" FROM bank_receipts WHERE 1=1'
+    )
+    params = []
+    if kw:
+        pattern = "%" + _like_escape(kw) + "%"
+        sql += (
+            ' AND ("回单编号" ILIKE %s OR "付款方名称" ILIKE %s OR '
+            '"收款方名称" ILIKE %s OR "用途" ILIKE %s OR "摘要" ILIKE %s)'
+        )
+        params += [pattern] * 5
+    sql += ' ORDER BY "交易日期" DESC NULLS LAST, id DESC LIMIT %s'
+    params.append(max(1, min(int(limit or 300), 1000)))
+
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(sql, params)
+        rows = [dict(r) for r in cur.fetchall()]
+    for r in rows:
+        r["金额"] = float(r.get("金额") or 0)
+        if r.get("交易日期"):
+            r["交易日期"] = str(r["交易日期"])
+    return rows
+
+
+def receipt_stats():
+    ensure_receipts_schema()
+    with get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            'SELECT count(*) AS c, coalesce(sum("金额"), 0) AS s, '
+            'count(*) FILTER (WHERE "对账状态" = \'已匹配\') AS matched '
+            "FROM bank_receipts"
+        )
+        row = dict(cur.fetchone())
+    return {
+        "count": int(row.get("c") or 0),
+        "amount": float(row.get("s") or 0),
+        "matched": int(row.get("matched") or 0),
+    }
+
+
+def delete_receipts_by_ids(ids):
+    ids = [int(i) for i in (ids or []) if str(i).isdigit()]
+    if not ids:
+        return 0
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM bank_receipts WHERE id = ANY(%s)", (ids,))
+        return cur.rowcount
+
+
+# ==========================================
 # 图表数据
 # ==========================================
 def monthly_summary(months=12):

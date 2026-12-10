@@ -683,6 +683,124 @@ def rag_status(user=Depends(current_user)):
 
 
 # ==========================================
+# 银行回单：识别 / 入库 / 查询
+# ==========================================
+@app.post("/api/receipts/extract")
+def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_user)):
+    """上传银行回单 PDF → 提取文字 → AI 抽字段 → 返回结果（不入库）"""
+    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+        raise HTTPException(status_code=403, detail="没有回单识别权限")
+
+    import io
+
+    import pdfplumber
+
+    import receipt_parser
+
+    results = []
+    for up in files[:20]:
+        name = up.filename or "未命名.pdf"
+        try:
+            up.file.seek(0)
+            raw = up.file.read()
+        except Exception as exc:
+            results.append({"file": name, "error": f"读取失败：{exc}"})
+            continue
+
+        if len(raw) > 15 * 1024 * 1024:
+            results.append({"file": name, "error": "文件超过 15MB"})
+            continue
+        if not name.lower().endswith(".pdf"):
+            results.append({"file": name, "error": "只支持 PDF 文件"})
+            continue
+
+        try:
+            with pdfplumber.open(io.BytesIO(raw)) as pdf:
+                text = "".join((page.extract_text() or "") for page in pdf.pages)
+        except Exception as exc:
+            results.append({"file": name, "error": f"PDF 解析失败：{exc}"})
+            continue
+
+        if not text.strip():
+            results.append({"file": name, "error": "PDF 没有文字层（扫描件需 OCR）"})
+            continue
+
+        try:
+            reply = llm.chat_text(receipt_parser.build_prompt(text), temperature=0.1)
+            data = llm.parse_json_reply(reply, default={})
+        except Exception as exc:
+            results.append({"file": name, "error": f"AI 提取失败：{exc}"})
+            continue
+
+        if not isinstance(data, dict) or not data:
+            results.append({"file": name, "error": "AI 未返回可解析字段"})
+            continue
+
+        data["文件名"] = name
+        try:
+            record = receipt_parser.clean_receipt_record(data)
+            problems = receipt_parser.validate_receipt_record(record)
+        except Exception as exc:
+            results.append({"file": name, "error": f"字段清洗失败：{exc}"})
+            continue
+
+        results.append({"file": name, "record": record, "problems": problems})
+
+    ok = sum(1 for r in results if r.get("record"))
+    print(f"[receipts] 收到 {len(files)} 个回单，成功识别 {ok} 个", flush=True)
+    for r in results:
+        if r.get("error"):
+            print(f"[receipts] {r.get('file')} 失败：{r['error']}", flush=True)
+    return {"results": results, "ok_count": ok, "total": len(results)}
+
+
+@app.post("/api/receipts/batch")
+def batch_receipts(payload: dict, user=Depends(current_user)):
+    """识别结果确认后批量入库（按回单编号 upsert）"""
+    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+        raise HTTPException(status_code=403, detail="没有回单入库权限")
+
+    records = payload.get("records") or []
+    if not isinstance(records, list) or not records:
+        raise HTTPException(status_code=400, detail="没有可入库的回单")
+
+    clean = [r for r in records if isinstance(r, dict) and str(r.get("回单编号") or "").strip()]
+    if not clean:
+        raise HTTPException(status_code=400, detail="所有回单都缺回单编号")
+
+    try:
+        n = db.upsert_receipts(clean)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"ok": True, "upserted": n, "skipped": len(records) - len(clean)}
+
+
+@app.get("/api/receipts")
+def receipts(
+    q: str = Query(default=""),
+    limit: int = Query(default=300, ge=1, le=1000),
+    user=Depends(current_user),
+):
+    """回单列表 + 统计"""
+    try:
+        rows = db.list_receipts(keyword=q, limit=limit)
+        stats = db.receipt_stats()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"rows": rows, "stats": stats, "count": len(rows)}
+
+
+@app.delete("/api/receipts")
+def remove_receipts(payload: dict, user=Depends(current_user)):
+    require_admin(user)
+    ids = payload.get("ids") or []
+    try:
+        return {"ok": True, "deleted": db.delete_receipts_by_ids(ids)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ==========================================
 # 系统日志（仅管理员）
 # ==========================================
 LOG_SERVICES = {

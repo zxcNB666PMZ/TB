@@ -584,6 +584,125 @@ elif app_mode == "🧾 批量发票识别台账":
 
 
 # ==========================================
+# 模块二·五：银行回单识别
+# ==========================================
+elif app_mode == "🏦 银行回单识别":
+    import receipt_parser
+
+    ui.hero(
+        "银行回单识别",
+        "上传银行电子回单 PDF，自动提取付款方 / 收款方 / 金额 / 日期，后续可与发票、流水对账。",
+    )
+
+    up_receipts = st.file_uploader(
+        "上传银行回单（PDF）", type=["pdf"], accept_multiple_files=True, key="receipt_pdf"
+    )
+
+    if up_receipts:
+        if st.button(f"🚀 开始识别 {len(up_receipts)} 个回单", type="primary", width="stretch"):
+            receipts = []
+            progress = st.progress(0.0, text="正在识别…")
+            for idx, f in enumerate(up_receipts):
+                text = ""
+                try:
+                    with pdfplumber.open(f) as pdf:
+                        text = "".join((page.extract_text() or "") for page in pdf.pages)
+                except Exception:
+                    pass
+
+                if not text.strip():
+                    st.warning(f"❌ {f.name}：PDF 没有文字层（扫描件），已跳过")
+                    progress.progress((idx + 1) / len(up_receipts))
+                    continue
+
+                try:
+                    reply = llm.chat_text(receipt_parser.build_prompt(text), temperature=0.1)
+                    raw = llm.parse_json_reply(reply, default={})
+                    raw["文件名"] = f.name
+                    record = receipt_parser.clean_receipt_record(raw)
+                    record["_问题"] = receipt_parser.validate_receipt_record(record)
+                    receipts.append(record)
+                except Exception as e:
+                    st.error(f"处理 {f.name} 出错: {e}")
+
+                progress.progress((idx + 1) / len(up_receipts))
+            progress.empty()
+
+            if receipts:
+                st.success(f"识别完成 {len(receipts)} 条")
+                show = pd.DataFrame(
+                    [
+                        {
+                            "交易日期": r.get("交易日期"),
+                            "付款方": r.get("付款方名称"),
+                            "收款方": r.get("收款方名称"),
+                            "金额": r.get("金额"),
+                            "用途": r.get("用途"),
+                            "问题": "；".join(r.get("_问题") or []) or "正常",
+                        }
+                        for r in receipts
+                    ]
+                )
+                st.dataframe(show, width="stretch", hide_index=True)
+
+                problems = [r for r in receipts if r.get("_问题")]
+                if problems:
+                    st.warning(f"有 {len(problems)} 条字段不完整，建议核对原 PDF 后再入账")
+
+                if st.button("💾 确认写入回单表", type="primary", width="stretch"):
+                    try:
+                        n = db.upsert_receipts([{k: v for k, v in r.items() if k != "_问题"} for r in receipts])
+                        st.success(f"已写入 {n} 条回单（相同回单编号会自动更新）")
+                        if problems:
+                            push.send_alert(
+                                f"回单入库有 {len(problems)} 条字段不完整",
+                                "\n".join(
+                                    f"· {r.get('文件名') or r.get('回单编号')}：{'；'.join(r.get('_问题') or [])}"
+                                    for r in problems[:8]
+                                ),
+                            )
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"写入失败: {e}")
+            else:
+                st.error("❌ 没有识别出任何回单，请确认 PDF 是电子回单原件。")
+
+    # ---- 已入库回单 ----
+    st.markdown("---")
+    st.subheader("已入库回单")
+    try:
+        stats = db.receipt_stats()
+        c1, c2, c3 = st.columns(3)
+        c1.metric("回单笔数", stats["count"])
+        c2.metric("合计金额", f"¥{stats['amount']:,.2f}")
+        c3.metric("已对账", stats["matched"])
+    except Exception as e:
+        st.warning(f"回单统计读取失败：{e}")
+
+    kw_receipt = st.text_input("搜索回单（回单号 / 付款方 / 收款方 / 用途）", key="receipt_kw")
+    try:
+        rows = db.list_receipts(keyword=kw_receipt, limit=300)
+    except Exception as e:
+        rows = []
+        st.error(f"读取回单失败：{e}")
+
+    if rows:
+        df_r = pd.DataFrame(rows)[
+            ["交易日期", "回单编号", "付款方名称", "收款方名称", "金额", "用途", "对账状态"]
+        ]
+        st.dataframe(df_r, width="stretch", hide_index=True)
+        csv_r = df_r.to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            "📥 下载回单清单 CSV",
+            data=csv_r,
+            file_name="银行回单清单.csv",
+            mime="text/csv",
+        )
+    else:
+        st.info("还没有回单数据，先在上面上传银行回单 PDF。")
+
+
+# ==========================================
 # 模块三：历史数据查询
 # ==========================================
 elif app_mode == "🗄️ 历史数据查询":

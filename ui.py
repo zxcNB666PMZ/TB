@@ -19,8 +19,20 @@ html, body, [class*="css"] {
     max-width: 1200px;
 }
 
-/* ---------- 隐藏 Streamlit 默认元素 ---------- */
-#MainMenu, footer, header[data-testid="stHeader"] { visibility: hidden; height: 0; }
+/* ---------- 隐藏 Streamlit 默认元素（但保留侧边栏展开按钮！）---------- */
+#MainMenu, footer { visibility: hidden; height: 0; }
+header[data-testid="stHeader"] {
+    background: transparent;
+    height: auto;
+}
+/* 工具栏（Deploy / Running 等）隐藏，但侧边栏折叠控件必须可见 */
+header[data-testid="stHeader"] [data-testid="stToolbar"] { visibility: hidden; }
+/* 侧边栏折叠后，展开按钮必须可见可点 */
+[data-testid="stSidebarCollapsedControl"] {
+    visibility: visible !important;
+    display: flex !important;
+    z-index: 999999;
+}
 
 /* ---------- 侧边栏 ---------- */
 [data-testid="stSidebar"] {

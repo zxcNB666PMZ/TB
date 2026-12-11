@@ -252,3 +252,15 @@ Thumbs.db
 
 # 运行时状态文件
 .health_state.json
+
+# Runtime and private finance documents (never commit)
+/.migration-8000/
+/api_vendor/
+/backup-8000-*/
+/backup-*-8000-*/
+/uploads/
+/.email-settings-*
+*.sql.gz
+*.dump
+*.pem
+*.key

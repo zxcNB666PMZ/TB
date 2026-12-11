@@ -19,13 +19,16 @@ import hmac
 import json
 import os
 import time
+import logging
+import sys
 
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(BASE_DIR, "api_vendor"))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile  # noqa: E402
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.responses import FileResponse, RedirectResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -36,6 +39,10 @@ import db  # noqa: E402
 import llm  # noqa: E402
 import permissions  # noqa: E402
 import push  # noqa: E402
+import email_accounts  # noqa: E402
+import invoice_booking
+import statement_templates
+import cashflow_analysis
 
 # ==========================================
 # 认证
@@ -53,7 +60,8 @@ TOKEN_TTL = 7 * 24 * 3600  # 7 天
 
 def make_token(username, role):
     exp = int(time.time()) + TOKEN_TTL
-    payload = f"{username}|{role}|{exp}"
+    version = email_accounts.session_version(username)
+    payload = f"{username}|{role}|{exp}|{version}"
     sig = hmac.new(SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
     raw = f"{payload}|{sig}".encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii")
@@ -64,16 +72,26 @@ def parse_token(token):
         return None
     try:
         raw = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
-        username, role, exp, sig = raw.rsplit("|", 3)
+        parts = raw.split('|')
+        if len(parts) == 5:
+            username, role, exp, version, sig = parts
+            payload = f"{username}|{role}|{exp}|{version}"
+        elif len(parts) == 4:
+            username, role, exp, sig = parts
+            version = '0'
+            payload = f"{username}|{role}|{exp}"
+        else:
+            return None
+        expiry = int(exp)
+        generation = int(version)
     except Exception:
         return None
-    payload = f"{username}|{role}|{exp}"
     expect = hmac.new(SECRET, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
     if not hmac.compare_digest(sig, expect):
         return None
-    if int(exp) < time.time():
+    if expiry < time.time():
         return None
-    return {"username": username, "role": permissions.normalize_role(role)}
+    return {"username": username, "role": permissions.normalize_role(role), "session_version": generation}
 
 
 def current_user(authorization: str = Header(default="")):
@@ -81,6 +99,13 @@ def current_user(authorization: str = Header(default="")):
     info = parse_token(token)
     if not info:
         raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+    # Role changes and account deletion take effect without waiting for token expiry.
+    account = db.find_user(info["username"])
+    if not account:
+        raise HTTPException(status_code=401, detail="账号已不存在，请重新登录")
+    if info['session_version'] != email_accounts.session_version(info['username']):
+        raise HTTPException(status_code=401, detail="密码已更新，请重新登录")
+    info["role"] = permissions.normalize_role(account.get("role"))
     return info
 
 
@@ -97,9 +122,16 @@ async def lifespan(_app):
         db.ping()
         db.ensure_chat_schema()
         db.ensure_workspace_schema()
+        db.ensure_receipts_schema()
+        db.ensure_file_columns()
+        email_accounts.ensure_schema()
+        invoice_booking.ensure_schema()
+        statement_templates.ensure_schema()
+        cashflow_analysis.ensure_schema()
         print("[startup] 数据库连接正常，表结构已就绪", flush=True)
-    except Exception as exc:
-        print(f"[startup] 初始化失败（服务继续启动）：{exc}", flush=True)
+    except Exception:
+        logging.exception("8000 数据库初始化失败")
+        raise
     yield
 
 
@@ -119,6 +151,20 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def log_failures(request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        logging.exception("请求失败：%s %s", request.method, request.url.path)
+        raise
+
+
+def require_page(user, page):
+    if not permissions.can_access(user["role"], page):
+        raise HTTPException(status_code=403, detail="当前角色没有此功能的权限")
+
+
 @app.get("/api/health")
 def health():
     try:
@@ -135,13 +181,19 @@ def health():
 
 
 @app.post("/api/login")
-def login(payload: dict):
-    username = (payload.get("username") or "").strip()
+def login(payload: dict, request: Request):
+    username = payload.get("username") or ""
     password = payload.get("password") or ""
+    if not isinstance(username,str) or not isinstance(password,str) or len(username)>254 or len(password.encode('utf-8'))>72:
+        raise HTTPException(status_code=400, detail="账号或密码格式不正确")
+    username = username.strip()
+    if '@' in username:
+        username = username.lower()
+    email_accounts.limit_login(request,username)
     if not username or not password:
         raise HTTPException(status_code=400, detail="请填写用户名和密码")
 
-    user, _upgraded = db.verify_login(username, password)
+    user, _upgraded = db.verify_login(email_accounts.resolve_login(username), password)
     if not user:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
@@ -183,7 +235,7 @@ def invoices(
     user=Depends(current_user),
 ):
     try:
-        rows = db.search_invoices(keyword=q, limit=limit, only_missing=missing)
+        rows = invoice_booking.list_rows(q,limit,missing)
         return {
             "count": len(rows),
             "total": round(sum(r.get("价税合计") or 0 for r in rows), 2),
@@ -214,12 +266,13 @@ def suppliers(q: str = Query(default=""), user=Depends(current_user)):
 @app.get("/api/transactions")
 def transactions(limit: int = Query(default=500, ge=1, le=2000), user=Depends(current_user)):
     """流水列表 + 按分类汇总"""
+    require_page(user, "📈 流水智能分类")
     try:
-        rows = db.list_transactions(limit=limit)
+        rows = statement_templates.list_rows(limit=limit)
         summary = db.transaction_summary()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
-    return {"rows": rows, "summary": summary}
+    return {"rows": rows, "summary": summary,"directions":statement_templates.direction_summary()}
 
 
 @app.post("/api/invoices/extract")
@@ -244,7 +297,7 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
     prompt_tpl = (
         "你是一个专业的财务票据识别助手。请从以下发票文本中提取关键信息，并严格返回 JSON 格式：\n"
         '{{"发票号码": "发票号码", "开票日期": "YYYY-MM-DD", "购买方名称": "公司名", '
-        '"销售方名称": "公司名", "价税合计": 123.45, "发票类型": "增值税专票/普票/其他"}}\n'
+        '"销售方名称": "公司名", "购买方纳税人识别号": "税号或null", "销售方纳税人识别号": "税号或null", "价税合计": 123.45, "发票类型": "增值税专票/普票/其他"}}\n'
         "没有找到的项填 null，金额必须是纯数字，不要任何解释。\n发票文本：{text}"
     )
 
@@ -300,6 +353,8 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
         data["原件路径"] = archive
         try:
             record = invoice_parser.clean_invoice_record(data)
+            for key in ['购买方纳税人识别号','销售方纳税人识别号']:
+                record[key] = str(data[key]).strip().upper() if data.get(key) else None
             if archive:
                 record["原件路径"] = archive
             problems = invoice_parser.validate_invoice_record(record)
@@ -327,16 +382,21 @@ def batch_invoices(payload: dict, user=Depends(current_user)):
     if not isinstance(records, list) or not records:
         raise HTTPException(status_code=400, detail="没有可入库的记录")
 
-    clean = [r for r in records if isinstance(r, dict) and str(r.get("发票号码") or "").strip()]
+    import invoice_parser
+    clean = [{**invoice_parser.clean_invoice_record(r), "原件路径": r.get("原件路径")}
+             for r in records if isinstance(r, dict) and str(r.get("发票号码") or "").strip()]
     if not clean:
         raise HTTPException(status_code=400, detail="所有记录都缺发票号码，无法入库")
 
     try:
-        n = db.upsert_invoices(clean)
+        n = invoice_booking.upsert(records, allow_update=user['role']=='管理员')
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
-    return {"ok": True, "upserted": n, "skipped": len(records) - len(clean)}
+    return {"ok": True, "upserted": n, "skipped": len(records) - n,
+            "warnings": ['重复编号已跳过，只有管理员可以修改已有发票'] if n<len(clean) else []}
 
 
 @app.post("/api/transactions/import")
@@ -349,27 +409,9 @@ def import_transactions(payload: dict, user=Depends(current_user)):
     if not isinstance(records, list) or not records:
         raise HTTPException(status_code=400, detail="没有可导入的记录")
 
-    clean = []
-    for r in records:
-        note = (r.get("交易备注") or "").strip()
-        if not note:
-            continue
-        try:
-            amount = float(r.get("金额") or 0)
-        except (TypeError, ValueError):
-            continue
-        clean.append(
-            {"交易备注": note[:200], "金额": amount, "AI分类": (r.get("AI分类") or None)}
-        )
+    n,skipped=statement_templates.insert(records)
+    return {"ok":True,"inserted":n,"skipped":skipped}
 
-    if not clean:
-        raise HTTPException(status_code=400, detail="记录格式不对（需要 交易备注 + 金额）")
-
-    try:
-        n = db.insert_transactions(clean)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
-    return {"ok": True, "inserted": n}
 
 
 @app.post("/api/transactions/classify")
@@ -404,19 +446,23 @@ def classify_transactions(payload: dict, user=Depends(current_user)):
 
 @app.post("/api/chat")
 def chat(payload: dict, user=Depends(current_user)):
+    require_page(user, "🤖 AI Agent 智能对话")
     message = (payload.get("message") or "").strip()
     if not message:
         raise HTTPException(status_code=400, detail="消息不能为空")
 
     conv_key = f"user:{user['username']}"
     try:
-        outcome = agent.run(conv_key, message, channel="web")
+        from workbench_features import rag_tools
+        extra_tools, extra_handlers = rag_tools(user["username"])
+        outcome = agent.run(conv_key, message, channel="web",
+                            extra_tools=extra_tools, extra_handlers=extra_handlers)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
     return {
         "answer": outcome["answer"],
-        "tools": [{"name": t["name"], "args": t["args"]} for t in outcome["tools"]],
+        "tools": [{"name": t["name"], "args": t["args"], "result": str(t.get("result", ""))} for t in outcome["tools"]],
         "error": outcome["error"],
         "meta": outcome.get("meta"),
     }
@@ -442,7 +488,13 @@ def create_invoice(payload: dict, user=Depends(current_user)):
         "文件名": payload.get("文件名") or f"{number}.pdf",
     }
     try:
-        n = db.upsert_invoices([record])
+        n = invoice_booking.upsert([{**record, "入账日期": payload.get("入账日期"),
+                                    "购买方纳税人识别号": payload.get("购买方纳税人识别号"),
+                                    "销售方纳税人识别号": payload.get("销售方纳税人识别号")}],allow_update=user['role']=='管理员')
+        if n == 0:
+            raise HTTPException(409,'发票号码已存在，只有管理员可以修改已有发票')
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
@@ -451,9 +503,11 @@ def create_invoice(payload: dict, user=Depends(current_user)):
 
 @app.get("/api/chat/history")
 def chat_history(limit: int = Query(default=30, ge=1, le=200), user=Depends(current_user)):
+    require_page(user, "🤖 AI Agent 智能对话")
     try:
         rows = db.chat_history(f"user:{user['username']}", limit=limit)
     except Exception as exc:
+        logging.exception("读取对话历史失败")
         raise HTTPException(status_code=500, detail=str(exc))
     out = []
     for r in rows:
@@ -557,6 +611,7 @@ def bitable_sync(user=Depends(current_user)):
 
 @app.post("/api/push/report")
 def push_report(user=Depends(current_user)):
+    require_page(user, "🧾 批量发票识别台账")
     ok, msg = push.send_summary()
     return {"ok": ok, "msg": msg}
 
@@ -590,12 +645,16 @@ def users(user=Depends(current_user)):
         raise HTTPException(status_code=500, detail=str(exc))
 
     bound = {b["username"]: b["feishu_open_id"] for b in bindings}
+    with db.get_conn() as conn,conn.cursor() as cur:
+        cur.execute('SELECT username,email FROM api_email_aliases')
+        emails=dict(cur.fetchall())
     return {
         "rows": [
             {
                 "username": u["username"],
                 "role": permissions.normalize_role(u.get("role")),
                 "feishu": bound.get(u["username"]),
+                "email": emails.get(u['username']) or (u['username'] if '@' in u['username'] else None),
             }
             for u in rows
         ],
@@ -637,6 +696,7 @@ def patch_user(username: str, payload: dict, user=Depends(current_user)):
         if len(pwd) < 6:
             raise HTTPException(status_code=400, detail="密码至少 6 位")
         db.set_password(username, pwd)
+        email_accounts.revoke_sessions(username)
 
     feishu = payload.get("feishu_open_id")
     if feishu is not None:
@@ -660,7 +720,10 @@ def remove_user(username: str, user=Depends(current_user)):
         raise HTTPException(status_code=404, detail="用户不存在")
     if permissions.normalize_role(target.get("role")) == "管理员" and db.admin_count() <= 1:
         raise HTTPException(status_code=400, detail="不能删除最后一个管理员")
-    return {"ok": db.delete_user(username)}
+    deleted = db.delete_user(username)
+    if deleted:
+        email_accounts.revoke_sessions(username)
+    return {"ok": deleted}
 
 
 # ==========================================
@@ -669,37 +732,17 @@ def remove_user(username: str, user=Depends(current_user)):
 @app.get("/api/rag/status")
 def rag_status(user=Depends(current_user)):
     """服务器是否装了向量模型（决定财报检索是否可用）"""
-    try:
-        import langchain_huggingface  # noqa: F401
-        import langchain_chroma  # noqa: F401
-
-        available = True
-        reason = ""
-    except Exception:
-        available = False
-        reason = "服务器未安装向量模型（2G 内存限制），财报 PDF 检索暂不可用；发票台账功能不受影响"
-
-    chunks = 0
-    try:
-        with db.get_conn() as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT count(*) FROM information_schema.tables "
-                "WHERE table_schema='public' AND table_name='report_chunks'"
-            )
-            if cur.fetchone()[0]:
-                cur.execute("SELECT count(*) FROM report_chunks")
-                chunks = cur.fetchone()[0]
-    except Exception:
-        pass
-
-    return {"available": available, "reason": reason, "chunks": chunks}
+    require_page(user, "🤖 AI Agent 智能对话")
+    from workbench_features import report_status
+    return report_status(user["username"])
 
 
 # ==========================================
-# 三方对账：发票 ↔ 回单 ↔ 流水
+# 银行回单：识别 / 入库 / 查询
 # ==========================================
 @app.get("/api/recon/summary")
 def recon_summary(user=Depends(current_user)):
+    require_page(user, "🔗 发票回单对账")
     try:
         return db.reconcile_summary()
     except Exception as exc:
@@ -709,6 +752,7 @@ def recon_summary(user=Depends(current_user)):
 @app.post("/api/recon/run")
 def recon_run(payload: dict | None = None, user=Depends(current_user)):
     """执行自动对账：金额相等 + 日期相差不超过 N 天"""
+    require_page(user, "🔗 发票回单对账")
     payload = payload or {}
     try:
         day_window = int(payload.get("day_window") or 3)
@@ -751,7 +795,7 @@ def file_stats(user=Depends(current_user)):
 @app.post("/api/receipts/extract")
 def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_user)):
     """上传银行回单 PDF → 提取文字 → AI 抽字段 → 返回结果（不入库）"""
-    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+    if not permissions.can_access(user["role"], "🏦 银行回单识别"):
         raise HTTPException(status_code=403, detail="没有回单识别权限")
 
     import io
@@ -832,14 +876,17 @@ def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_u
 @app.post("/api/receipts/batch")
 def batch_receipts(payload: dict, user=Depends(current_user)):
     """识别结果确认后批量入库（按回单编号 upsert）"""
-    if not permissions.can_access(user["role"], "🧾 批量发票识别台账"):
+    if not permissions.can_access(user["role"], "🏦 银行回单识别"):
         raise HTTPException(status_code=403, detail="没有回单入库权限")
 
     records = payload.get("records") or []
     if not isinstance(records, list) or not records:
         raise HTTPException(status_code=400, detail="没有可入库的回单")
 
-    clean = [r for r in records if isinstance(r, dict) and str(r.get("回单编号") or "").strip()]
+    import receipt_parser
+    cleaned = [{**receipt_parser.clean_receipt_record(r), "原件路径": r.get("原件路径")}
+               for r in records if isinstance(r, dict) and str(r.get("回单编号") or "").strip()]
+    clean = list({r["回单编号"]: r for r in cleaned}.values())
     if not clean:
         raise HTTPException(status_code=400, detail="所有回单都缺回单编号")
 
@@ -857,6 +904,7 @@ def receipts(
     user=Depends(current_user),
 ):
     """回单列表 + 统计"""
+    require_page(user, "🏦 银行回单识别")
     try:
         rows = db.list_receipts(keyword=q, limit=limit)
         stats = db.receipt_stats()
@@ -935,6 +983,14 @@ def system_logs(
 # ==========================================
 # 静态前端（星旅工作台改造成的财务工作台）
 # ==========================================
+from workbench_features import register_features  # noqa: E402
+register_features(app, current_user, require_admin, require_page)
+email_accounts.register(app, current_user, require_admin, SECRET)
+invoice_booking.register_admin_routes(app,current_user,require_admin)
+from workbench_features import csv_response
+statement_templates.register(app,current_user,require_page,csv_response)
+cashflow_analysis.register(app,current_user,require_page)
+
 FRONTEND_CANDIDATES = [
     os.path.join(BASE_DIR, "frontend", "star-voyage"),
     os.path.join(BASE_DIR, "frontend"),

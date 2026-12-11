@@ -48,7 +48,7 @@
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
     if (res.status === 401) {
-      logout(false);
+      logout();
       throw new Error("登录已失效，请重新登录");
     }
     if (!res.ok) {
@@ -67,12 +67,13 @@
       <form class="fin-login-card" id="fin-login-form">
         <h1>财务智能工作台</h1>
         <p>发票台账 · AI 查账 · 报销核算 · 多设备同步</p>
-        <label>用户名<input id="fin-user" autocomplete="username" required></label>
+        <label>邮箱或用户名<input id="fin-user" autocomplete="username" maxlength="254" required></label>
         <label>密码<input id="fin-pass" type="password" autocomplete="current-password" required></label>
         <button type="submit" id="fin-submit">登 录</button>
         <p class="fin-login-err" id="fin-login-err"></p>
       </form>`;
     document.body.append(mask);
+    window.attachEmailAccountUI?.(mask);
 
     $("#fin-login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -108,6 +109,11 @@
     token = "";
     me = null;
     localStorage.removeItem(TOKEN_KEY);
+    document.querySelectorAll('dialog[open]').forEach(d => d.close());
+    document.querySelectorAll('.subpage').forEach(p => { p.innerHTML = ''; p.classList.add('hidden'); });
+    const badge = $("#fin-user-badge");
+    if (badge) badge.remove();
+    if (logState.timer) { clearInterval(logState.timer); logState.timer = null; }
     if (reload) buildLogin();
   }
 
@@ -221,7 +227,7 @@
   }
 
   /* ---------------- 发票台账 ---------------- */
-  let ledgerState = { q: "", missing: false, rows: [] };
+  let ledgerState = { q: "", missing: false, rows: [], offset:0 };
 
   function ledgerPage() {
     const sec = $("#projects");
@@ -230,7 +236,7 @@
       <div class="fin-head">
         <div>
           <h1>发票台账</h1>
-          <p>全部发票记录，可按号码、销售方、购买方搜索</p>
+          <p>按入账日期从新到旧排列；历史未填写日期排在末尾。可搜索号码、销售方、购买方</p>
         </div>
         <div class="fin-actions">
           <button type="button" id="fin-upload-pdf">📄 上传 PDF 识别</button>
@@ -245,30 +251,56 @@
         <input type="search" id="fin-q" placeholder="搜索发票号码 / 销售方 / 购买方…">
         <button type="button" class="fin-chip" id="fin-missing" aria-pressed="false">只看缺销售方</button>
         <span class="fin-count" id="fin-count"></span>
+        <button id="fin-prev" type="button">上一页</button><button id="fin-next" type="button">下一页</button>
       </div>
+      <form id="invoice-filter-form" class="parity-panel" style="margin:12px 0">
+        <details open><summary>筛选发票</summary><div style="display:flex;flex-wrap:wrap;gap:12px;margin:12px 0">
+        <label>入账日期从<input type="date" name="booking_from"></label><label>至<input type="date" name="booking_to"></label>
+        <label>开票日期从<input type="date" name="issued_from"></label><label>至<input type="date" name="issued_to"></label>
+        <label>销售方<input name="seller" placeholder="销售方名称"></label><label>购买方<input name="buyer" placeholder="购买方名称"></label>
+        <label>最低金额<input type="number" step="0.01" name="min_amount"></label><label>最高金额<input type="number" step="0.01" name="max_amount"></label>
+        <label>原件<select name="archive"><option value="">全部</option><option value="yes">已保存原件</option><option value="no">未保存原件</option></select></label>
+        <label>入账日期状态<select name="booking_status"><option value="">全部</option><option value="filled">已填写</option><option value="missing">未填写</option></select></label>
+        </div><button type="submit">应用筛选</button> <button type="button" id="invoice-filter-reset">清空筛选</button><p id="invoice-filter-status" role="status" aria-live="polite">当前未设置筛选条件</p></details>
+      </form>
       <div class="fin-tablewrap">
         <div class="fin-scroll">
           <table class="fin-table">
             <thead><tr>
-              <th>开票日期</th><th>发票号码</th><th>销售方</th><th>购买方</th><th style="text-align:right">金额</th>
+              <th>入账日期</th><th>开票日期</th><th>发票号码</th><th>发票原件</th><th>销售方</th><th>销售方税号</th><th>购买方</th><th>购买方税号</th><th style="text-align:right">金额</th>${isAdmin()?'<th>管理操作</th>':''}
             </tr></thead>
             <tbody id="fin-rows"><tr><td colspan="5" class="fin-empty">加载中…</td></tr></tbody>
           </table>
         </div>
       </div>`;
 
+    ledgerState.filters={};
+    window.invoiceLedgerParams=()=>new URLSearchParams({q:ledgerState.q||'',missing:String(!!ledgerState.missing),...ledgerState.filters});
+    $('#invoice-filter-form').onsubmit=e=>{
+      e.preventDefault();const values=Object.fromEntries(new FormData(e.currentTarget));
+      for(const prefix of ['booking','issued'])if(values[prefix+'_from']&&values[prefix+'_to']&&values[prefix+'_from']>values[prefix+'_to'])return notify('开始日期不能晚于结束日期');
+      if(values.min_amount!==''&&values.max_amount!==''&&Number(values.min_amount)>Number(values.max_amount))return notify('最低金额不能大于最高金额');
+      ledgerState.filters=Object.fromEntries(Object.entries(values).filter(([k,v])=>v!==''));ledgerState.offset=0;
+      $('#invoice-filter-status').textContent=Object.keys(ledgerState.filters).length?'已应用筛选；数量、金额和导出均按当前条件计算':'当前未设置筛选条件';renderLedger();
+    };
+    $('#invoice-filter-reset').onclick=()=>{
+      $('#invoice-filter-form').reset();ledgerState.filters={};ledgerState.q='';$('#fin-q').value='';ledgerState.missing=false;$('#fin-missing').setAttribute('aria-pressed','false');ledgerState.offset=0;$('#invoice-filter-status').textContent='当前未设置筛选条件';renderLedger();
+    };
     const q = $("#fin-q");
     let timer = null;
     q.addEventListener("input", () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { ledgerState.q = q.value.trim(); renderLedger(); }, 300);
+      timer = setTimeout(() => { ledgerState.q = q.value.trim(); ledgerState.offset=0; renderLedger(); }, 300);
     });
     $("#fin-missing").addEventListener("click", (e) => {
       ledgerState.missing = !ledgerState.missing;
+      ledgerState.offset=0;
       e.currentTarget.setAttribute("aria-pressed", String(ledgerState.missing));
       renderLedger();
     });
     $("#fin-add-invoice").addEventListener("click", openInvoiceDialog);
+    $('#fin-prev').onclick=()=>{ledgerState.offset=Math.max(0,ledgerState.offset-100);renderLedger();};
+    $('#fin-next').onclick=()=>{ledgerState.offset+=100;renderLedger();};
 
     // ---- PDF 批量识别 ----
     const pdfInput = $("#fin-pdf-input");
@@ -349,26 +381,42 @@
     const countEl = $("#fin-count");
     if (!tbody) return;
     tbody.innerHTML = '<tr><td colspan="5" class="fin-empty">加载中…</td></tr>';
-    const params = new URLSearchParams({ limit: "300" });
+    const params = window.invoiceLedgerParams();
+    params.set("limit","100");params.set("offset",String(ledgerState.offset));
     if (ledgerState.q) params.set("q", ledgerState.q);
     if (ledgerState.missing) params.set("missing", "true");
 
     try {
-      const data = await api("/api/invoices?" + params.toString());
+      const data = await api("/api/invoices/page?" + params.toString());
       ledgerState.rows = data.rows || [];
-      if (countEl) countEl.textContent = `共 ${data.count} 条 · ${money(data.total)}`;
+      if (countEl) countEl.textContent = `共 ${data.count} 条 · ${money(data.total)} · 第 ${Math.floor(ledgerState.offset/100)+1} 页`;
+      $('#fin-prev').disabled=ledgerState.offset===0;
+      $('#fin-next').disabled=ledgerState.offset+data.rows.length>=data.count;
       if (!data.rows.length) {
         tbody.innerHTML = '<tr><td colspan="5" class="fin-empty">没有匹配的发票</td></tr>';
         return;
       }
       tbody.innerHTML = data.rows.map((r) => `
         <tr>
-          <td>${esc(r["开票日期"] || "—")}</td>
+          <td>${esc(r["入账日期"] || "未填写")}</td><td>${esc(r["开票日期"] || "—")}</td>
           <td>${esc(r["发票号码"] || "—")}</td>
+          <td>${r['原件路径']?`<button class="fin-btn" data-archive="${esc(r['原件路径'])}">下载原 PDF</button>`:'<span class="miss">未保存原件</span>'}</td>
           <td class="${r["销售方名称"] ? "" : "miss"}">${esc(r["销售方名称"] || "（缺失）")}</td>
+          <td>${esc(r['销售方纳税人识别号'] || '—')}</td>
           <td>${esc(r["购买方名称"] || "—")}</td>
+          <td>${esc(r['购买方纳税人识别号'] || '—')}</td>
           <td class="num">${money(r["价税合计"])}</td>
+          ${isAdmin()?`<td><button data-edit-invoice="${r.id}">编辑</button> <button data-delete-invoice="${r.id}">删除</button></td>`:''}
         </tr>`).join("");
+      tbody.querySelectorAll('[data-archive]').forEach(b=>b.onclick=()=>window.financeParity.downloadOriginal(b.dataset.archive));
+      tbody.querySelectorAll('[data-edit-invoice]').forEach(b=>b.onclick=()=>openInvoiceEdit(data.rows.find(r=>String(r.id)===b.dataset.editInvoice)));
+      tbody.querySelectorAll('[data-delete-invoice]').forEach(b=>b.onclick=async()=>{
+        const row=data.rows.find(r=>String(r.id)===b.dataset.deleteInvoice);
+        if(!confirm(`确认删除发票 ${row['发票号码']}？台账记录将删除，原 PDF 保留。`))return;
+        b.disabled=true;
+        try{await api('/api/invoices/'+row.id,{method:'DELETE',body:JSON.stringify({confirm:'DELETE'})});notify('发票已删除');await renderLedger();loadOverview();loadCharts();}
+        catch(ex){notify(ex.message);b.disabled=false;}
+      });
     } catch (e) {
       tbody.innerHTML = `<tr><td colspan="5" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
     }
@@ -376,6 +424,7 @@
 
   /* ---------------- PDF 识别结果确认弹窗 ---------------- */
   function openImportDialog(data) {
+    if (window.financeParity) return window.financeParity.review(data, "invoice");
     const results = (data && data.results) || [];
     const okCount = (data && data.ok_count) || 0;
 
@@ -466,9 +515,11 @@
       <form id="fin-inv-form" method="dialog" style="display:grid;gap:12px">
         <h2 style="margin:0 0 6px">新增发票</h2>
         <label>发票号码 *<input id="inv-number" required maxlength="40" placeholder="例如 25117000000123456789"></label>
-        <label>开票日期<input id="inv-date" type="date"></label>
+        <label>入账日期<input id="inv-booking" type="date" required value="${new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date())}"></label><label>开票日期<input id="inv-date" type="date"></label>
         <label>销售方名称<input id="inv-seller" maxlength="80" placeholder="例如 滴滴出行科技有限公司"></label>
-        <label>购买方名称<input id="inv-buyer" maxlength="80" value="测试用科技有限公司"></label>
+        <label>购买方名称<input id="inv-buyer" maxlength="80" value=""></label>
+        <label>购买方纳税人识别号<input id="inv-buyer-tax" maxlength="20"></label>
+        <label>销售方纳税人识别号<input id="inv-seller-tax" maxlength="20"></label>
         <label>价税合计（元）<input id="inv-amount" type="number" step="0.01" min="0" placeholder="例如 123.45"></label>
         <label>发票类型
           <select id="inv-type" style="width:100%;padding:10px;border-radius:10px;background:#ffffff12;border:1px solid #e8cf9b44;color:#fff5e8">
@@ -499,6 +550,9 @@
       err.textContent = "";
       const payload = {
         "发票号码": $("#inv-number").value.trim(),
+        "入账日期": $("#inv-booking").value || null,
+        "购买方纳税人识别号": $("#inv-buyer-tax").value.trim() || null,
+        "销售方纳税人识别号": $("#inv-seller-tax").value.trim() || null,
         "开票日期": $("#inv-date").value || null,
         "销售方名称": $("#inv-seller").value.trim() || null,
         "购买方名称": $("#inv-buyer").value.trim() || null,
@@ -512,9 +566,9 @@
       btn.disabled = true;
       btn.textContent = "保存中…";
       try {
-        await api("/api/invoices", { method: "POST", body: JSON.stringify(payload) });
+        await api(dlg.dataset.editId?'/api/invoices/'+dlg.dataset.editId:'/api/invoices', { method: dlg.dataset.editId?'PATCH':'POST', body: JSON.stringify(payload) });
         dlg.close();
-        notify(`已新增发票 ${payload["发票号码"]}`);
+        notify(`已${dlg.dataset.editId?'修改':'新增'}发票 ${payload["发票号码"]}`);
         renderLedger();
         loadOverview();
       } catch (ex) {
@@ -529,12 +583,30 @@
 
   function openInvoiceDialog() {
     const dlg = buildInvoiceDialog();
+    delete dlg.dataset.editId;
+    $('#inv-booking').required=true;
+    dlg.querySelector('h2').textContent='新增发票';
     $("#fin-inv-form").reset();
-    $("#inv-buyer").value = "测试用科技有限公司";
+    $("#inv-buyer").value = "";
     $("#inv-date").value = new Date().toISOString().slice(0, 10);
     $("#inv-err").textContent = "";
     dlg.showModal();
     setTimeout(() => $("#inv-number").focus(), 50);
+  }
+
+  function openInvoiceEdit(row){
+    if(!isAdmin())return;
+    const dlg=buildInvoiceDialog();$('#fin-inv-form').reset();dlg.dataset.editId=row.id;
+    dlg.querySelector('h2').textContent='编辑发票';
+    const mapping={'inv-number':'发票号码','inv-booking':'入账日期','inv-date':'开票日期','inv-seller':'销售方名称','inv-buyer':'购买方名称','inv-buyer-tax':'购买方纳税人识别号','inv-seller-tax':'销售方纳税人识别号','inv-amount':'价税合计','inv-type':'发票类型'};
+    for(const [id,key] of Object.entries(mapping)){
+      const input=$('#'+id),value=row[key]??'';
+      if(input.tagName==='SELECT'&&![...input.options].some(o=>o.value===value))input.add(new Option(value,value));
+      input.value=value;
+    }
+    $('#inv-booking').required=false;
+    $('#inv-err').textContent='修改发票号码、开票日期或金额后，相关回单需要重新对账。';
+    dlg.showModal();
   }
 
   /* ---------------- AI 财务助手 ---------------- */
@@ -575,64 +647,44 @@
     loadChatHistory();
   }
 
-  function appendMsg(role, text, tools, meta) {
+  function appendMsg(role, text, tools, channel, meta) {
     const log = $("#fin-chatlog");
     if (!log) return;
     const div = document.createElement("div");
     div.className = "fin-msg " + (role === "user" ? "user" : "bot");
     const toolHtml = tools && tools.length
-      ? `<div class="tools">调用工具：${tools.map((t) => esc(t.name)).join("、")}</div>` : "";
+      ? `<details class="tool-details"><summary>本次调用 ${tools.length} 个工具</summary>${tools.map(t => `<h4>${esc(t.name)}</h4><pre>${esc(JSON.stringify(t.args, null, 2))}</pre><pre>${esc(t.result || '')}</pre>`).join('')}</details>` : "";
     div.innerHTML = `<div class="who">${role === "user" ? "我" : "AI 助手"}</div>
-      <div class="bubble">${esc(text)}</div>${toolHtml}${renderMeta(meta)}`;
+      <div class="bubble">${esc(text)}</div>${toolHtml}`;
     log.append(div);
+    if(meta) {
+      const detail = document.createElement('details'); detail.className='tool-details answer-detail';
+      const rows=meta.rows || [];
+      detail.innerHTML=`<summary>查询依据：${esc(meta.queried_at || '')} · ${meta.total_count || 0} 条 · ${money(meta.total_amount)}</summary><p>${esc(Object.entries(meta.filters || {}).map(([k,v])=>k+'：'+v).join('；'))}</p><p>明细展示 ${rows.length} 条</p><div class="fin-scroll"><table class="fin-table"><thead><tr><th>发票号码</th><th>开票日期</th><th>销售方</th><th>金额</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r['发票号码'])}</td><td>${esc(r['开票日期'])}</td><td>${esc(r['销售方名称'])}</td><td>${money(r['价税合计'])}</td></tr>`).join('')}</tbody></table></div>`;
+      div.append(detail);
+    }
+    if (channel === 'feishu') div.querySelector('.who').append(' · 来自飞书');
+    if (role !== 'user' && text) {
+      const pushButton = document.createElement('button');
+      pushButton.className = 'fin-btn chat-push';
+      pushButton.textContent = '发送这条回答到飞书';
+      pushButton.addEventListener('click', async () => {
+        if (!confirm('确认把这条回答发送到你绑定的飞书账号？')) return;
+        pushButton.disabled = true;
+        try {
+          const result = await api('/api/chat/push', {method:'POST', body:JSON.stringify({text})});
+          notify(result.ok ? '已发送到飞书' : result.msg);
+        } catch(e) { notify(e.message); }
+        finally { pushButton.disabled = false; }
+      });
+      div.append(pushButton);
+    }
     log.scrollTop = log.scrollHeight;
-  }
-
-  /** 回答下方的结构化卡片：查询时间 / 筛选条件 / 明细（可展开） */
-  function renderMeta(meta) {
-    if (!meta) return "";
-    const filters = Object.entries(meta.filters || {})
-      .map(([k, v]) => `${k}：${esc(String(v))}`)
-      .join("；") || "无";
-    const rows = meta.rows || [];
-    const rowsHtml = rows
-      .map(
-        (r) => `<details class="fin-detail">
-          <summary>
-            <b>${esc(r["发票号码"] || "")}</b>
-            ${esc(r["开票日期"] || "")}
-            ${esc(r["销售方名称"] || "（缺销售方）")}
-            <span class="num">${money(r["价税合计"])}</span>
-          </summary>
-          <div class="fin-detailbody">
-            发票号码：${esc(r["发票号码"] || "—")}<br>
-            开票日期：${esc(r["开票日期"] || "—")}<br>
-            销售方：${esc(r["销售方名称"] || "—")}<br>
-            购买方：${esc(r["购买方名称"] || "—")}<br>
-            金额：${money(r["价税合计"])}<br>
-            类型：${esc(r["发票类型"] || "—")}
-          </div>
-        </details>`
-      )
-      .join("");
-
-    return `<div class="fin-metacard">
-      <div class="fin-metaline">🕒 查询时间：${esc(meta.queried_at || "")}　｜　
-        🔎 筛选条件：${filters}　｜　
-        📊 ${meta.total_count || 0} 条 · ¥${Number(meta.total_amount || 0).toLocaleString("zh-CN", { minimumFractionDigits: 2 })}</div>
-      ${rowsHtml ? `<div class="fin-detailwrap">${rowsHtml}</div>` : ""}
-      ${(meta.by_supplier || []).length
-        ? `<div class="fin-metasub">按销售方：${meta.by_supplier
-            .slice(0, 6)
-            .map((s) => `${esc(s.name)}（${s.count} 张 ¥${Number(s.amount).toLocaleString("zh-CN")}）`)
-            .join("　")}</div>`
-        : ""}
-    </div>`;
   }
 
   async function loadChatHistory() {
     try {
-      const data = await api("/api/chat/history?limit=20");
+      const data = await api("/api/chat/history?limit=60");
       const log = $("#fin-chatlog");
       if (!log) return;
       log.innerHTML = "";
@@ -640,9 +692,9 @@
         appendMsg("assistant", "你好，我是财务助手。可以问我：库里有几张发票、某家公司花了多少、报销额度还剩多少。");
         return;
       }
-      data.rows.forEach((m) => appendMsg(m.role === "user" ? "user" : "assistant", m.content));
+      data.rows.forEach((m) => appendMsg(m.role === "user" ? "user" : "assistant", m.content, null, m.channel));
     } catch (e) {
-      /* 忽略历史加载失败 */
+      notify('读取对话历史失败：' + e.message);
     }
   }
 
@@ -657,7 +709,7 @@
     btn.textContent = "思考中…";
     try {
       const r = await api("/api/chat", { method: "POST", body: JSON.stringify({ message: text }) });
-      appendMsg("assistant", r.answer, r.tools, r.meta);
+      appendMsg("assistant", r.answer, r.tools, null, r.meta);
       if (r.error) notify("模型提示：" + r.error);
     } catch (e) {
       appendMsg("assistant", "出错了：" + e.message);
@@ -982,7 +1034,7 @@
       <div class="fin-tablewrap">
         <div class="fin-scroll" style="max-height:60vh">
           <table class="fin-table">
-            <thead><tr><th>用户名</th><th>角色</th><th>飞书绑定</th><th>操作</th></tr></thead>
+            <thead><tr><th>用户名</th><th>角色</th><th>绑定邮箱</th><th>飞书绑定</th><th>操作</th></tr></thead>
             <tbody id="fin-userrows"><tr><td colspan="4" class="fin-empty">加载中…</td></tr></tbody>
           </table>
         </div>
@@ -1027,6 +1079,7 @@
         (u) => `<tr>
           <td>${esc(u.username)}${u.username === (me && me.username) ? "（我）" : ""}</td>
           <td>${esc(u.role)}</td>
+          <td>${esc(u.email || '未绑定')}</td>
           <td class="${u.feishu ? "" : "miss"}">${u.feishu ? esc(u.feishu.slice(0, 14)) + "…" : "未绑定"}</td>
           <td><div class="fin-user-actions">
             <button type="button" data-act="role" data-user="${esc(u.username)}" data-role="${esc(u.role)}">改角色</button>
@@ -1270,8 +1323,7 @@
     addUserBadge();
     setupThemeSwitch();
     ledgerPage();
-    assistantPage();
-    flowPage();
+    if ((me.pages || []).includes('AI Agent 智能对话')) assistantPage();
     bindShortcuts();
     bindTodoForm();
 
@@ -1291,8 +1343,11 @@
       logsPage();
     }
 
-    loadRagPanel();
-    await Promise.all([loadOverview(), loadTodos(), loadCharts()]);
+    await window.finishFinanceMigration({api, esc, money, notify,
+      getMe: () => me, getToken: () => token, loadChatHistory, renderLedger,
+      loadOverview, loadCharts, downloadCsv});
+    await window.initEmailApprovals?.({api, esc, me});
+    await Promise.all([loadOverview(), loadTodos(), loadCharts(), renderLedger()]);
     // 侧边返回总览时刷新数据
     $$('[data-page="home"]').forEach((b) => b.addEventListener("click", () => {
       loadOverview();

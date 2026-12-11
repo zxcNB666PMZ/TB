@@ -1,0 +1,38 @@
+/* Extend the existing three themes without replacing the workbench design. */
+[hidden]{display:none!important}
+header.glass{flex-wrap:wrap;gap:14px 22px}
+header .brand{font-size:20px;letter-spacing:1px}
+header nav{order:3;flex:1 0 100%;overflow-x:auto;padding:8px 0;gap:5px;border-top:1px solid var(--line)}
+header nav button{padding:7px 15px;flex-shrink:0;min-height:40px}
+header .tools{flex-wrap:wrap;gap:8px}
+.radar-page-link{display:none}
+.parity-panel,.upload-panel{margin:22px 0;padding:22px;border:1px solid var(--line);border-radius:18px;background:var(--panel)}
+.parity-panel h2,.upload-panel h2{font-size:23px}
+.parity-panel h3{font-size:17px}
+.parity-panel p,.upload-panel p{font-size:14px;line-height:1.7;color:var(--muted)}
+.upload-panel label,.fin-toolbar label{display:grid;gap:8px;font-size:14px}
+.upload-panel input[type=file]{display:block;max-width:100%;padding:16px 0}
+.parity-panel button,.upload-panel button,.review-dialog button{padding:9px 16px;border-radius:12px}
+.fin-toolbar select,.fin-toolbar input,.review-dialog input{background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--ink);padding:9px;font:inherit}
+.fin-toolbar select option{background:#273247;color:#fff}
+.fin-toolbar input[type=search]{min-width:180px}
+.status-line{min-height:24px;white-space:pre-wrap}
+.status-line.error{color:#ffb3a0}
+.review-dialog{max-width:96vw;width:1280px;padding:22px}
+.review-dialog .fin-scroll{max-height:52vh}
+.review-dialog .fin-table td{max-width:none;overflow:visible;padding:8px}
+.review-dialog input[data-field]{width:160px;margin:0}
+.review-dialog input[data-field="文件名"]{width:200px}
+.review-dialog input[type=checkbox]{width:18px;height:18px;margin:0}
+.review-dialog .dialogactions{flex-wrap:wrap;margin-top:18px}
+.tool-details{border:1px solid var(--line);border-radius:10px;padding:10px;font-size:13px}
+.tool-details pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:250px;overflow:auto;font-size:12px}
+.chat-push{justify-self:start;font-size:12px}
+.fin-table .wrap-cell{white-space:normal;max-width:650px;line-height:1.7}
+.fin-actions button:disabled,button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+body[data-theme="plain"] .status-line.error{color:#b42318}
+body[data-theme="plain"] .review-dialog{background:#fff;color:#1f2937}
+body[data-theme="plain"] .fin-toolbar select option{background:#fff;color:#1f2937}
+body[data-theme="plain"] .fin-msg .who{color:#475569}
+@media(max-width:650px){header.glass{margin:0 3%;padding:12px}header nav{justify-content:flex-start}header nav button{flex:0 0 auto;font-size:13px}header .brand{font-size:18px}header .tools{margin-left:0;width:100%}.parity-panel,.upload-panel{padding:15px}.review-dialog{max-width:96vw;padding:14px}.review-dialog .dialogactions{justify-content:flex-start}.fin-toolbar label{width:100%}.fin-toolbar select{width:100%}.fin-charts{grid-template-columns:1fr}.fin-actions{flex-wrap:wrap}}

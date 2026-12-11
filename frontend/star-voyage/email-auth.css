@@ -1,0 +1,12 @@
+.email-account-actions{display:flex;gap:12px;justify-content:space-between;margin-top:12px}
+.email-account-actions button,.email-account-card [data-email-back]{background:transparent;color:inherit;border:1px solid currentColor;padding:9px 14px;border-radius:8px;cursor:pointer}
+.email-account-card{max-height:calc(100dvh - 32px);overflow:auto}
+.email-code-row{display:flex;gap:8px;align-items:center}
+.email-code-row input{min-width:0;flex:1}
+.email-code-row button{white-space:nowrap;width:auto;flex-shrink:0;font-size:13px}
+.email-account-state{line-height:1.65;min-height:24px}
+.email-account-state.error{color:#a52323}
+.email-account-card small{opacity:.8;line-height:1.5}
+.email-account-card button:disabled{opacity:.55;cursor:default}
+#email-approvals{margin-bottom:24px}
+@media(max-width:480px){.email-account-card{width:calc(100vw - 32px);box-sizing:border-box;padding:24px}.email-code-row{gap:6px}.email-code-row button{padding:10px}}

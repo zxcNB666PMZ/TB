@@ -1257,7 +1257,12 @@
       }catch(err){panel.textContent=err.message+'，请重新点击上方标签重试。';}
     }
     [...toolbar.children].forEach((b,i)=>b.onclick=()=>{mode=i;offset=0;showHistory();});
-    $('#tab-logs').onclick=()=>{window.go('logs');showHistory();};
+    // Keep the built-in tab click handler; refresh on keyboard navigation too.
+    const tab=$('#tab-logs');
+    const observer=new MutationObserver(()=>{
+      if(tab.getAttribute('aria-selected')==='true')showHistory();
+    });
+    observer.observe(tab,{attributes:true,attributeFilter:['aria-selected']});
     panel.onclick=async ev=>{
       const b=ev.target.closest('button');if(!b)return;
       if(b.hasAttribute('data-prev'))offset-=30;

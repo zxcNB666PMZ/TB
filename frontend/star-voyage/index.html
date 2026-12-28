@@ -47,6 +47,7 @@ header{margin:0 3.5%;padding:15px 26px;display:flex;align-items:center;gap:35px;
 <script src="./vendor/gsap.min.js"></script><script src="./vendor/ScrollTrigger.min.js"></script><script src="./vendor/CustomEase.min.js"></script>
 <script>
 (()=>{'use strict';
+window.go=go;
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');let motion;
 const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
@@ -127,6 +128,6 @@ $('#immerse-open').onclick=()=>setImmersion(true);$('#immerse-close').onclick=()
 <script src="./cashflow.js?v=20261211-analysis1"></script>
 <script src="./parity.js?v=ledger2"></script>
 <script src="./email-auth.js?v=20261210-booking1"></script>
-<script src="./finance.js?v=ledger2"></script>
+<script src="./finance.js?v=ledger3"></script>
 </body>
 </html>

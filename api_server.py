@@ -42,6 +42,7 @@ import push  # noqa: E402
 import email_accounts  # noqa: E402
 import invoice_booking
 import ledger_history
+import admin_ops
 import statement_templates
 import cashflow_analysis
 
@@ -130,6 +131,7 @@ async def lifespan(_app):
         statement_templates.ensure_schema()
         cashflow_analysis.ensure_schema()
         ledger_history.ensure_schema()
+        admin_ops.ensure_schema()
         print("[startup] 数据库连接正常，表结构已就绪", flush=True)
     except Exception:
         logging.exception("8000 数据库初始化失败")
@@ -184,6 +186,19 @@ def health():
 
 @app.post("/api/login")
 def login(payload: dict, request: Request):
+    try:
+        result = authenticate_login(payload, request)
+    except HTTPException as exc:
+        admin_ops.record(request, payload.get('username'), exc.status_code)
+        raise
+    except Exception:
+        admin_ops.record(request, payload.get('username'), 500)
+        raise
+    admin_ops.record(request, result['username'], 200)
+    return result
+
+
+def authenticate_login(payload, request):
     username = payload.get("username") or ""
     password = payload.get("password") or ""
     if not isinstance(username,str) or not isinstance(password,str) or len(username)>254 or len(password.encode('utf-8'))>72:
@@ -987,6 +1002,7 @@ register_features(app, current_user, require_admin, require_page)
 email_accounts.register(app, current_user, require_admin, SECRET)
 invoice_booking.register_admin_routes(app,current_user,require_admin)
 ledger_history.register(app,current_user,require_admin)
+admin_ops.register(app,current_user,require_admin)
 from workbench_features import csv_response
 statement_templates.register(app,current_user,require_page,csv_response)
 cashflow_analysis.register(app,current_user,require_page)

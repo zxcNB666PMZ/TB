@@ -1218,7 +1218,8 @@
     const toolbar=document.createElement('div');
     toolbar.className='fin-actions';
     toolbar.style.marginBottom='16px';
-    toolbar.innerHTML='<button>操作日志</button><button>回收站</button><button>系统日志</button>';
+    toolbar.style.flexWrap='wrap';
+    toolbar.innerHTML='<button>操作日志</button><button>回收站</button><button>系统日志</button><button>登录日志</button><button>服务器监控</button>';
     const panel=document.createElement('div');
     panel.className='parity-panel';
     sec.prepend(toolbar,panel);
@@ -1240,13 +1241,46 @@
         <details><summary style="cursor:pointer">${e.action==='edit'?'查看修改前后':'查看记录详情'}</summary>${details}</details>
         ${mode===1?`<div class="fin-actions"><button data-restore="${e.id}">恢复${kinds[e.kind]} #${e.item}</button></div>`:''}</article>`;
     }
-    async function showHistory(){
+    const localTime=t=>new Date(t).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+    const loginResults={200:'成功',400:'格式错误',401:'账号或密码错误',429:'尝试过于频繁',500:'服务异常'};
+    function loginTable(data){
+      const rows=data.rows.map(r=>`<tr><td>${localTime(r.happened)}</td><td>${esc(r.account||'未填写')}</td>
+        <td>${esc(r.ip)}</td><td>${r.status===200?'成功':'失败 · '+(loginResults[r.status]||'请求被拒绝')}</td></tr>`).join('');
+      return `<div class="fin-head"><h2>登录日志</h2><div class="fin-actions"><button data-refresh>刷新</button></div></div>
+        <div class="fin-tablewrap"><div class="fin-scroll"><table class="fin-table">
+        <thead><tr><th>登录时间（北京）</th><th>账号</th><th>来源 IP</th><th>登录结果</th></tr></thead>
+        <tbody>${rows||'<tr><td colspan="4">暂无登录记录。下次登录后可在此查看。</td></tr>'}</tbody></table></div></div>
+        <div class="fin-actions"><button data-prev ${offset?'':'disabled'}>上一页</button>第 ${offset/30+1} 页<button data-next ${data.more?'':'disabled'}>下一页</button></div>`;
+    }
+    let sampleTimer;
+    function drawMetrics(data){
+      const size=n=>(n/1073741824).toFixed(2)+' GiB';
+      const usage=v=>size(v.used)+' / '+size(v.total);
+      const bars=[['CPU',data.cpu,'全机平均'],['内存',data.memory.percent,usage(data.memory)],['应用所在磁盘',data.disk.percent,usage(data.disk)]];
+      panel.innerHTML=`<div class="fin-head"><h2>服务器监控</h2><div class="fin-actions"><button data-refresh>立即刷新</button></div></div>
+        <p>北京时间 ${localTime(data.at)} · 每 10 秒更新</p>
+        ${bars.map(([label,pct,detail])=>`<div style="margin:24px 0"><div class="fin-head"><strong>${label}　${pct.toFixed(1)}%</strong><span>${detail}</span></div>
+        <progress aria-label="${label}使用率" style="width:100%;height:16px;accent-color:${pct>=90?'#c45338':'#22877c'}" max="100" value="${pct}"></progress></div>`).join('')}`;
+    }
+    async function showHistory(auto=false){
+      clearTimeout(sampleTimer);
       const seq=++requestId;
       runtime.hidden=mode!==2;panel.hidden=mode===2;
       [...toolbar.children].forEach((b,i)=>{b.setAttribute('aria-pressed',String(i===mode));b.style.textDecoration=i===mode?'underline':'none';});
       if(mode===2){loadLogs();return;}
-      panel.textContent='正在读取…';
+      if(!auto)panel.textContent='正在读取…';
       try{
+        if(mode===4){
+          if(document.hidden)return;
+          const sample=await api('/api/admin/host-metrics');
+          if(seq===requestId)drawMetrics(sample);
+          return;
+        }
+        if(mode===3){
+          const log=await api('/api/admin/login-history?offset='+offset);
+          if(seq===requestId)panel.innerHTML=loginTable(log);
+          return;
+        }
         const data=await api('/api/admin/ledger-history?trash='+(mode===1)+'&offset='+offset);
         if(seq!==requestId)return;
         if(!data.rows.length&&offset){offset-=30;return showHistory();}
@@ -1254,15 +1288,23 @@
           <p>${mode?'恢复发票或回单后请重新对账。相同编号不会被覆盖。':'记录发票修改，以及发票、流水和回单的删除与恢复。时间为北京时间。'}</p>
           ${data.rows.map(eventRow).join('')||(mode?'回收站为空':'暂无操作记录')}
           <div class="fin-actions"><button data-prev ${offset?'':'disabled'}>上一页</button>第 ${offset/30+1} 页<button data-next ${data.more?'':'disabled'}>下一页</button></div>`;
-      }catch(err){panel.textContent=err.message+'，请重新点击上方标签重试。';}
+      }catch(err){if(seq===requestId)panel.textContent=err.message+'，请重新点击上方标签重试。';}
+      finally{
+        if(seq===requestId&&mode===4&&panel.isConnected&&!document.hidden&&tab.getAttribute('aria-selected')==='true')
+          sampleTimer=setTimeout(()=>showHistory(true),10000);
+      }
     }
     [...toolbar.children].forEach((b,i)=>b.onclick=()=>{mode=i;offset=0;showHistory();});
     // Keep the built-in tab click handler; refresh on keyboard navigation too.
     const tab=$('#tab-logs');
     const observer=new MutationObserver(()=>{
       if(tab.getAttribute('aria-selected')==='true')showHistory();
+      else {clearTimeout(sampleTimer);requestId++;}
     });
     observer.observe(tab,{attributes:true,attributeFilter:['aria-selected']});
+    document.addEventListener('visibilitychange',()=>{
+      if(panel.isConnected&&mode===4&&tab.getAttribute('aria-selected')==='true')showHistory(true);
+    });
     panel.onclick=async ev=>{
       const b=ev.target.closest('button');if(!b)return;
       if(b.hasAttribute('data-prev'))offset-=30;

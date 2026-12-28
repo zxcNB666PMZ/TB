@@ -176,7 +176,17 @@
       $('#receipt-stats').innerHTML=[['回单笔数',s.count],['合计金额',c.money(s.amount)],['已对账',s.matched]].map(([k,v])=>`<div class="fin-stat"><div class="k">${k}</div><div class="v">${c.esc(v)}</div></div>`).join('');
       $('#receipt-count').textContent=`当前显示 ${data.rows.length} 条（最多 1000 条），CSV 导出全部匹配结果`;
       const cols=['交易日期','回单编号','付款方名称','收款方名称','金额','用途','摘要','对账状态'];
-      $('#receipt-table').innerHTML=table(cols,data.rows.map(r=>'<tr>'+cols.map(k=>`<td>${c.esc(k==='金额'?c.money(r[k]):r[k])}</td>`).join('')+'</tr>').join(''));
+      const admin=c.getMe().role==='管理员',host=$('#receipt-table');
+      host.innerHTML=table(admin?['管理',...cols]:cols,data.rows.map(r=>'<tr>'+(admin?`<td><button data-trash="${Number(r.id)}">移入回收站</button></td>`:'')+cols.map(k=>`<td>${c.esc(k==='金额'?c.money(r[k]):r[k])}</td>`).join('')+'</tr>').join(''));
+      host.onclick=async e=>{
+        const b=e.target.closest('[data-trash]');
+        if(!admin||!b||!confirm('将银行回单 #'+b.dataset.trash+' 移入回收站？恢复后须重新对账。'))return;
+        b.disabled=true;
+        try{
+          await c.api('/api/receipts',{method:'DELETE',body:JSON.stringify({ids:[Number(b.dataset.trash)]})});
+          await loadReceipts();c.notify('回单已移入回收站');
+        }catch(err){b.disabled=false;c.notify(err.message);}
+      };
     }catch(e){message($('#receipt-status'),e.message,true);}
   }
 
@@ -297,9 +307,21 @@
     const rows=statementRows.filter(r=>[r['交易备注'],r['AI分类'],r['交易对方'],r['交易单号'],r['商户单号']].some(v=>String(v||'').toLowerCase().includes(q)));
     $('#statement-count').textContent=`当前显示 ${rows.length} 条`;
     const cols=['交易时间','交易类型','交易对方','商品','收/支','金额','支付方式','当前状态','交易单号','商户单号','备注','交易备注','AI分类'];
-    $('#statement-rows').innerHTML=table(cols,rows.map(r=>'<tr>'+cols.map(k=>`<td>${k==='金额'?c.money(r[k]):c.esc(r[k]??'—')}</td>`).join('')+'</tr>').join(''));
+    const admin=c.getMe().role==='管理员',host=$('#statement-rows');
+    host.innerHTML=table(admin?['管理',...cols]:cols,rows.map(r=>'<tr>'+(admin?`<td><button data-trash="${Number(r.id)}">移入回收站</button></td>`:'')+cols.map(k=>`<td>${k==='金额'?c.money(r[k]):c.esc(r[k]??'—')}</td>`).join('')+'</tr>').join(''));
+    host.onclick=async e=>{
+      const b=e.target.closest('[data-trash]');
+      if(!admin||!b||!confirm('将流水 #'+b.dataset.trash+' 移入回收站？收支统计将同步调整。'))return;
+      b.disabled=true;
+      try{
+        await c.api('/api/transactions/'+b.dataset.trash,{method:'DELETE',body:JSON.stringify({confirm:'DELETE'})});
+        await loadStatement();
+        message($('#statement-status'),'已移入系统管理 → 回收站');
+      }catch(err){b.disabled=false;message($('#statement-status'),err.message,true);}
+    };
   }
 
+  window.refreshLedgerLists=()=>{if($('#statement-rows'))loadStatement();loadReceipts();};
   async function historySummary(){
     try{
       const d=await c.api('/api/history/summary'), q=d.quality;

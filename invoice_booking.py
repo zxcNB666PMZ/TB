@@ -5,6 +5,8 @@ from fastapi import HTTPException
 from psycopg2.extras import execute_values
 import db
 import invoice_parser
+import ledger_history
+from contextlib import nullcontext
 
 def today():
     return datetime.now(ZoneInfo('Asia/Shanghai')).date()
@@ -15,7 +17,7 @@ def ensure_schema():
         cur.execute('ALTER TABLE invoices ADD COLUMN IF NOT EXISTS "购买方纳税人识别号" text, ADD COLUMN IF NOT EXISTS "销售方纳税人识别号" text')
         cur.execute('CREATE INDEX IF NOT EXISTS idx_invoices_booking ON invoices ("入账日期" DESC NULLS LAST, id DESC)')
 
-def upsert(records, allow_update=True):
+def upsert(records, allow_update=True, actor=None):
     seen={}
     for r in records:
         if not isinstance(r,dict) or not str(r.get('发票号码') or '').strip():continue
@@ -33,7 +35,7 @@ def upsert(records, allow_update=True):
     values=[(r['发票号码'],db._date(r.get('开票日期')),r.get('购买方名称'),r.get('销售方名称'),
              db._num(r.get('价税合计')),r.get('发票类型'),r.get('文件名'),archive,booking,r['购买方纳税人识别号'],r['销售方纳税人识别号'])
             for r,archive,booking in seen.values()]
-    with db.get_conn() as conn,conn.cursor() as cur:
+    with db.get_conn() as conn,conn.cursor() as cur, (ledger_history.invoice_changes(conn,actor,numbers=list(seen)) if actor and allow_update else nullcontext()):
         if not allow_update:
             # ON CONFLICT is atomic, including when two requests insert the same number.
             fresh=[v[:8]+(v[8] or today(),)+v[9:] for v in values]
@@ -101,7 +103,8 @@ def register_admin_routes(app,current_user,require_admin):
                 for key in ['购买方纳税人识别号','销售方纳税人识别号']:clean[key]=tax_id(changed.get(key))
                 if changed.get('价税合计') not in (None,'') and db._num(changed['价税合计']) is None:raise HTTPException(400,'金额格式不正确')
                 sets=','.join('"'+k+'"=%s' for k in fields)
-                cur.execute('UPDATE invoices SET '+sets+' WHERE id=%s',[clean.get(k) for k in fields]+[invoice_id])
+                with ledger_history.invoice_changes(conn,user['username'],item=invoice_id):
+                    cur.execute('UPDATE invoices SET '+sets+' WHERE id=%s',[clean.get(k) for k in fields]+[invoice_id])
                 if any(changed.get(k)!=row.get(k) for k in ['发票号码','开票日期','价税合计']):
                     cur.execute('UPDATE bank_receipts SET "对账状态"=%s,"发票号码"=NULL WHERE "发票号码"=%s',('未匹配',row['发票号码']))
         except UniqueViolation:raise HTTPException(409,'发票号码已存在，请核对')
@@ -111,10 +114,4 @@ def register_admin_routes(app,current_user,require_admin):
     def delete_invoice(invoice_id:int,payload:dict,user=Depends(current_user)):
         require_admin(user)
         if payload.get('confirm')!='DELETE':raise HTTPException(400,'请确认删除')
-        with db.get_conn() as conn,conn.cursor() as cur:
-            cur.execute('DELETE FROM invoices WHERE id=%s RETURNING "发票号码"',(invoice_id,))
-            row=cur.fetchone()
-            if not row:raise HTTPException(404,'发票不存在，请刷新台账')
-            cur.execute('UPDATE bank_receipts SET "对账状态"=%s,"发票号码"=NULL WHERE "发票号码"=%s',('未匹配',row[0]))
-        # Keep the archived original file; deleting a ledger row must not erase the source PDF.
-        return {'ok':True}
+        return ledger_history.remove('invoices',[invoice_id],user)

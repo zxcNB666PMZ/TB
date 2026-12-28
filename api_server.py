@@ -41,6 +41,7 @@ import permissions  # noqa: E402
 import push  # noqa: E402
 import email_accounts  # noqa: E402
 import invoice_booking
+import ledger_history
 import statement_templates
 import cashflow_analysis
 
@@ -128,6 +129,7 @@ async def lifespan(_app):
         invoice_booking.ensure_schema()
         statement_templates.ensure_schema()
         cashflow_analysis.ensure_schema()
+        ledger_history.ensure_schema()
         print("[startup] 数据库连接正常，表结构已就绪", flush=True)
     except Exception:
         logging.exception("8000 数据库初始化失败")
@@ -389,7 +391,7 @@ def batch_invoices(payload: dict, user=Depends(current_user)):
         raise HTTPException(status_code=400, detail="所有记录都缺发票号码，无法入库")
 
     try:
-        n = invoice_booking.upsert(records, allow_update=user['role']=='管理员')
+        n = invoice_booking.upsert(records, allow_update=user['role']=='管理员',actor=user['username'])
     except HTTPException:
         raise
     except Exception as exc:
@@ -490,7 +492,7 @@ def create_invoice(payload: dict, user=Depends(current_user)):
     try:
         n = invoice_booking.upsert([{**record, "入账日期": payload.get("入账日期"),
                                     "购买方纳税人识别号": payload.get("购买方纳税人识别号"),
-                                    "销售方纳税人识别号": payload.get("销售方纳税人识别号")}],allow_update=user['role']=='管理员')
+                                    "销售方纳税人识别号": payload.get("销售方纳税人识别号")}],allow_update=user['role']=='管理员',actor=user['username'])
         if n == 0:
             raise HTTPException(409,'发票号码已存在，只有管理员可以修改已有发票')
     except HTTPException:
@@ -917,10 +919,7 @@ def receipts(
 def remove_receipts(payload: dict, user=Depends(current_user)):
     require_admin(user)
     ids = payload.get("ids") or []
-    try:
-        return {"ok": True, "deleted": db.delete_receipts_by_ids(ids)}
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    return ledger_history.remove('bank_receipts',ids,user)
 
 
 # ==========================================
@@ -987,6 +986,7 @@ from workbench_features import register_features  # noqa: E402
 register_features(app, current_user, require_admin, require_page)
 email_accounts.register(app, current_user, require_admin, SECRET)
 invoice_booking.register_admin_routes(app,current_user,require_admin)
+ledger_history.register(app,current_user,require_admin)
 from workbench_features import csv_response
 statement_templates.register(app,current_user,require_page,csv_response)
 cashflow_analysis.register(app,current_user,require_page)

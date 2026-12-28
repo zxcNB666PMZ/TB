@@ -412,7 +412,7 @@
       tbody.querySelectorAll('[data-edit-invoice]').forEach(b=>b.onclick=()=>openInvoiceEdit(data.rows.find(r=>String(r.id)===b.dataset.editInvoice)));
       tbody.querySelectorAll('[data-delete-invoice]').forEach(b=>b.onclick=async()=>{
         const row=data.rows.find(r=>String(r.id)===b.dataset.deleteInvoice);
-        if(!confirm(`确认删除发票 ${row['发票号码']}？台账记录将删除，原 PDF 保留。`))return;
+        if(!confirm(`将发票 ${row['发票号码']} 移入回收站？原 PDF 保留，回单匹配将解除。`))return;
         b.disabled=true;
         try{await api('/api/invoices/'+row.id,{method:'DELETE',body:JSON.stringify({confirm:'DELETE'})});notify('发票已删除');await renderLedger();loadOverview();loadCharts();}
         catch(ex){notify(ex.message);b.disabled=false;}
@@ -1211,6 +1211,69 @@
       </div>
       <pre class="fin-logbox" id="fin-logbody">加载中…</pre>`;
 
+    $("#tab-logs").textContent = "系统管理";
+    const runtime=document.createElement('div');
+    runtime.append(...sec.childNodes);
+    sec.append(runtime);
+    const toolbar=document.createElement('div');
+    toolbar.className='fin-actions';
+    toolbar.style.marginBottom='16px';
+    toolbar.innerHTML='<button>操作日志</button><button>回收站</button><button>系统日志</button>';
+    const panel=document.createElement('div');
+    panel.className='parity-panel';
+    sec.prepend(toolbar,panel);
+    let mode=0,offset=0,requestId=0;
+    const kinds={invoices:'发票',transactions:'流水',bank_receipts:'银行回单'};
+    const actions={edit:'修改',delete:'移入回收站',restore:'恢复'};
+    function eventRow(e){
+      const r=e.result||e.prior;
+      const title=r['发票号码']||r['回单编号']||r.source_fields?.['交易单号']||r['交易备注']||'';
+      const fields=Object.keys(r).filter(k=>!['id','created_at'].includes(k) &&
+        (e.action!=='edit'||JSON.stringify(e.prior[k])!==JSON.stringify(r[k])));
+      const val=v=>esc(typeof v==='object'&&v!==null?JSON.stringify(v):v??'—');
+      const details=fields.map(k=>`<p style="overflow-wrap:anywhere">${esc(k)}：${e.action==='edit'?'<del>'+val(e.prior[k])+'</del> → ':''}${val(r[k])}</p>`).join('');
+      const ts=new Date(e.happened).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+      return `<article style="border-top:1px solid currentColor;padding:14px 0;overflow-wrap:anywhere">
+        <div class="fin-head"><strong>${kinds[e.kind]} #${e.item}　${esc(title)}</strong>
+        <span>${money(r['价税合计']??r['金额']??0)}</span></div>
+        <p>${esc(ts)}　${esc(e.actor)} · ${actions[e.action]}${e.restored?'（已恢复）':''}</p>
+        <details><summary style="cursor:pointer">${e.action==='edit'?'查看修改前后':'查看记录详情'}</summary>${details}</details>
+        ${mode===1?`<div class="fin-actions"><button data-restore="${e.id}">恢复${kinds[e.kind]} #${e.item}</button></div>`:''}</article>`;
+    }
+    async function showHistory(){
+      const seq=++requestId;
+      runtime.hidden=mode!==2;panel.hidden=mode===2;
+      [...toolbar.children].forEach((b,i)=>{b.setAttribute('aria-pressed',String(i===mode));b.style.textDecoration=i===mode?'underline':'none';});
+      if(mode===2){loadLogs();return;}
+      panel.textContent='正在读取…';
+      try{
+        const data=await api('/api/admin/ledger-history?trash='+(mode===1)+'&offset='+offset);
+        if(seq!==requestId)return;
+        if(!data.rows.length&&offset){offset-=30;return showHistory();}
+        panel.innerHTML=`<div class="fin-head"><h2>${mode?'回收站':'操作日志'}</h2><div class="fin-actions"><button data-refresh>刷新</button></div></div>
+          <p>${mode?'恢复发票或回单后请重新对账。相同编号不会被覆盖。':'记录发票修改，以及发票、流水和回单的删除与恢复。时间为北京时间。'}</p>
+          ${data.rows.map(eventRow).join('')||(mode?'回收站为空':'暂无操作记录')}
+          <div class="fin-actions"><button data-prev ${offset?'':'disabled'}>上一页</button>第 ${offset/30+1} 页<button data-next ${data.more?'':'disabled'}>下一页</button></div>`;
+      }catch(err){panel.textContent=err.message+'，请重新点击上方标签重试。';}
+    }
+    [...toolbar.children].forEach((b,i)=>b.onclick=()=>{mode=i;offset=0;showHistory();});
+    $('#tab-logs').onclick=()=>{window.go('logs');showHistory();};
+    panel.onclick=async ev=>{
+      const b=ev.target.closest('button');if(!b)return;
+      if(b.hasAttribute('data-prev'))offset-=30;
+      if(b.hasAttribute('data-next'))offset+=30;
+      if(b.dataset.restore){
+        if(!confirm('确认'+b.textContent+'？'))return;
+        b.disabled=true;
+        try{
+          await api('/api/admin/ledger-history/'+b.dataset.restore+'/restore',{method:'POST'});
+          notify('已恢复，发票与回单请重新对账');
+          renderLedger();loadOverview();loadCharts();window.refreshLedgerLists?.();
+        }catch(err){notify(err.message);b.disabled=false;return;}
+      }
+      showHistory();
+    };
+    runtime.hidden=true;
     $("#fin-log-service").addEventListener("change", (e) => {
       logState.service = e.target.value;
       loadLogs();
@@ -1238,7 +1301,6 @@
       }
     });
 
-    loadLogs();
   }
 
   async function loadLogs(silent) {

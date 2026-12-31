@@ -23,12 +23,13 @@ window.mountShop=function(host,api,manager,admin){
 <input readonly :value="checkout.memo" aria-label="付款绑定码" @focus="$event.target.select()">
 <a class="primary" :href="checkout.url" target="_blank" rel="noopener noreferrer">前往爱发电付款 ↗</a>
 <p v-if="checkout.trial">仅限一次真实付款。支付后请返回「订单查询」，输入爱发电订单号核验。未到账不要重复支付。</p>
-<p v-else>付款后查看会员中心。未到账请在「订单查询」补查，漏填留言请联系管理员。</p></div>
+<p v-else>付款后务必返回商城，点击「订单查询」，输入爱发电订单号核验。漏填留言请联系管理员，勿重复付款。</p>
+<button v-if="!checkout.trial" @click="help='订单查询';selected=null;notice=''">已付款，去核验</button></div>
 <button v-else disabled>暂未开售</button></template>
 <template v-else><h2>{{help}}</h2><form v-if="help==='订单查询'" @submit.prevent="confirmPayment">
 <label>爱发电订单号<input required v-model.trim="refNo" inputmode="numeric"></label>
 <button :disabled="busy">核验付款并开通 VIP</button></form>
-<p v-else>先生成付款绑定码，在爱发电下单时原样填写到留言。核实付款后自动开通，未到账时用订单号补查。请勿向他人透露绑定码。</p>
+<p v-else>先生成付款绑定码，在爱发电下单时原样填写到留言。付款后返回商城「订单查询」，输入爱发电订单号，核验成功后开通会员。请勿向他人透露绑定码。</p>
 </template><p role="status">{{notice}}</p></section></dialog>
 </main>
 <main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p><p>{{paymentEnabled==='trial'?'仅 admin 可核验一笔 5 元月卡，未公开发售':paymentEnabled?'爱发电已启用，需核对方案和售价':'爱发电未启用'}}</p>

@@ -42,7 +42,8 @@ def trial_access(user):
 def available(g,user=None):
     if trial():
         return bool(user and trial_access(user) and g['id']==1 and g['visible']
-                    and g['cents']==500 and g['design']=='月卡' and g['category']=='会员卡'
+                    and g['cents']==50 and os.getenv('AFDIAN_TRIAL_PLAN_CENTS')=='50'
+                    and g['design']=='月卡' and g['category']=='会员卡'
                     and g['plan_id'] and g['plan_id']==os.getenv('AFDIAN_TRIAL_PLAN')
                     and valid_url(g['url']))
     return bool(enabled() and g['visible'] and g['stock']>0 and valid_url(g['url'])
@@ -147,9 +148,9 @@ def register(router,current_user):
                 c.execute('SELECT * FROM shop_checkouts WHERE trial_slot')
                 old=c.fetchone()
                 if old:
-                    if old['ref'] or old['username']!=name or old['plan_id']!=g['plan_id']:
+                    if old['ref'] or old['username']!=name or old['plan_id']!=g['plan_id'] or old['cents']!=g['cents']:
                         raise HTTPException(409,'本次测试已结束，请勿重复付款')
-                    return dict(memo=old['memo'],url=g['url'],cents=500,days=30,trial=True)
+                    return dict(memo=old['memo'],url=g['url'],cents=old['cents'],days=30,trial=True)
             memo='VIP'+secrets.token_hex(12)
             c.execute("""INSERT INTO shop_checkouts(memo,username,product,title,cents,plan_id,days,trial_slot)
                          VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",

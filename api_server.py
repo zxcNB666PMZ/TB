@@ -9,7 +9,7 @@
   - AI 对话复用 agent.py，和网页/飞书共享同一段对话记忆
 
 启动：
-  .venv/bin/python -m uvicorn api_server:app --host 0.0.0.0 --port 8000
+  .venv/bin/python -m uvicorn api_server:app --host 127.0.0.1 --port 8000
   或 systemctl start finance-api
 """
 
@@ -28,8 +28,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(BASE_DIR, "api_vendor"))
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile  # noqa: E402
-from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile  # noqa: E402
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, RedirectResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
@@ -98,7 +101,7 @@ def parse_token(token):
     return {"username": username, "role": permissions.normalize_role(role), "session_version": generation}
 
 
-def current_user(authorization: str = Header(default="")):
+def authenticate_header(authorization):
     token = (authorization or "").replace("Bearer ", "").strip()
     info = parse_token(token)
     if not info:
@@ -111,6 +114,11 @@ def current_user(authorization: str = Header(default="")):
         raise HTTPException(status_code=401, detail="密码已更新，请重新登录")
     info["role"] = permissions.normalize_role(account.get("role"))
     return info
+
+
+def current_user(request: Request):
+    # Middleware authenticates before parsing uploads. Fall back for non-API mounts.
+    return getattr(request.state, 'identity', None) or authenticate_header(request.headers.get('authorization',''))
 
 
 # ==========================================
@@ -146,26 +154,76 @@ async def lifespan(_app):
 app = FastAPI(
     title="财务 AI 工作台",
     version="2.0",
-    docs_url="/api/docs",
+    docs_url=None,
+    openapi_url=None,
     redoc_url=None,
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+EXPENSIVE_PATHS = {
+    '/api/chat','/api/invoices/extract','/api/receipts/extract',
+    '/api/rag/upload','/api/transactions/classify','/api/bitable/sync',
+}
+PUBLIC_API = {
+    ('GET','/api/health'), ('POST','/api/login'), ('GET','/api/auth/config'),
+    ('POST','/api/auth/register/code'), ('POST','/api/auth/register/verify'),
+    ('POST','/api/auth/reset/code'), ('POST','/api/auth/reset/verify'),
+    ('POST','/api/shop/afdian/webhook'),
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    return JSONResponse({'detail':'请求参数格式不正确'},status_code=422)
+
+
+@app.exception_handler(HTTPException)
+async def api_exception(request, exc):
+    if exc.status_code>=500:
+        logging.error('API error %s %s',exc.status_code,request.url.path)
+    detail='服务暂时不可用，请稍后重试' if exc.status_code>=500 else exc.detail
+    return JSONResponse({'detail':detail},status_code=exc.status_code,headers=exc.headers)
 
 
 @app.middleware("http")
-async def log_failures(request, call_next):
+async def protect(request, call_next):
+    path=request.url.path
+    is_api=path.startswith('/api/')
+    origin=request.headers.get('origin')
+    own_origin=str(request.base_url).rstrip('/')
+    if is_api and origin and origin!=own_origin:
+        return JSONResponse({'detail':'不允许跨站访问'},403)
+    if is_api and request.method in ('POST','PUT','PATCH','DELETE'):
+        size=request.headers.get('content-length','0')
+        if 'transfer-encoding' in request.headers or not size.isascii() or not size.isdigit() or len(size)>10:
+            return JSONResponse({'detail':'请提供有效的请求长度'},400)
+        cap=65536 if (request.method,path) in PUBLIC_API else 25*1024*1024
+        if int(size)>cap:
+            return JSONResponse({'detail':'请求内容过大'},413)
     try:
-        return await call_next(request)
+        if is_api and (request.method,path) not in PUBLIC_API:
+            request.state.identity=await run_in_threadpool(
+                authenticate_header,request.headers.get('authorization',''))
+            if request.method=='POST' and path in EXPENSIVE_PATHS:
+                await run_in_threadpool(email_accounts.rate_limit,
+                    'workload:'+request.state.identity['username'],30,60)
+        response=await call_next(request)
+    except HTTPException as exc:
+        response=await api_exception(request,exc)
     except Exception:
-        logging.exception("请求失败：%s %s", request.method, request.url.path)
-        raise
+        logging.exception("请求失败：%s %s", request.method, path)
+        response=JSONResponse({'detail':'服务暂时不可用'},500)
+    if is_api:
+        response.headers['Cache-Control']='no-store'
+    response.headers['X-Content-Type-Options']='nosniff'
+    response.headers['X-Frame-Options']='DENY'
+    response.headers['Referrer-Policy']='no-referrer'
+    response.headers['Content-Security-Policy']="frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
+    return response
+
+
+app.add_middleware(TrustedHostMiddleware,allowed_hosts=[
+    '127.0.0.1','localhost','8.140.220.172','pmzfinance.online','www.pmzfinance.online'])
 
 
 def require_page(user, page):
@@ -176,16 +234,11 @@ def require_page(user, page):
 @app.get("/api/health")
 def health():
     try:
-        stats = db.invoice_overview_stats()
-        return {
-            "ok": True,
-            "invoices": stats["total_count"],
-            "amount": stats["total_amount"],
-            "model": llm.describe(),
-            "bitable": bitable.is_configured(),
-        }
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        if db.ping():
+            return {"ok": True}
+    except Exception:
+        logging.exception("数据库健康检查失败")
+    return JSONResponse({"ok":False},status_code=503)
 
 
 @app.post("/api/login")
@@ -329,7 +382,8 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
             up.file.seek(0)
             raw = up.file.read()
         except Exception as exc:
-            results.append({"file": name, "error": f"读取失败：{exc}"})
+            logging.exception("读取失败")
+            results.append({"file": name, "error": "读取失败"})
             continue
 
         if len(raw) > 15 * 1024 * 1024:
@@ -352,7 +406,8 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
                 text = "".join((page.extract_text() or "") for page in pdf.pages)
         except Exception as exc:
-            results.append({"file": name, "error": f"PDF 解析失败：{exc}"})
+            logging.exception("PDF 解析失败")
+            results.append({"file": name, "error": "PDF 解析失败"})
             continue
 
         if not text.strip():
@@ -363,7 +418,8 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
             reply = llm.chat_text(prompt_tpl.format(text=text[:2000]), temperature=0.1)
             data = llm.parse_json_reply(reply, default={})
         except Exception as exc:
-            results.append({"file": name, "error": f"AI 提取失败：{exc}"})
+            logging.exception("AI 提取失败")
+            results.append({"file": name, "error": "AI 提取失败"})
             continue
 
         if not isinstance(data, dict) or not data:
@@ -380,7 +436,8 @@ def extract_invoices(files: list[UploadFile] = File(...), user=Depends(current_u
                 record["原件路径"] = archive
             problems = invoice_parser.validate_invoice_record(record)
         except Exception as exc:
-            results.append({"file": name, "error": f"字段清洗失败：{exc}"})
+            logging.exception("字段清洗失败")
+            results.append({"file": name, "error": "字段清洗失败"})
             continue
 
         results.append({"file": name, "record": record, "problems": problems})
@@ -614,7 +671,8 @@ def bitable_status(user=Depends(current_user)):
             "table": bitable.describe(),
         }
     except Exception as exc:
-        return {"configured": True, "error": str(exc)}
+        logging.exception("飞书连接失败")
+        return {"configured": True, "error": "飞书连接失败"}
 
 
 @app.post("/api/bitable/sync")
@@ -798,13 +856,22 @@ def download_file(path: str = Query(default=""), user=Depends(current_user)):
     import storage
 
     abs_path = storage.resolve(path)
-    if not abs_path:
+    root = os.path.realpath(storage.UPLOAD_ROOT)
+    resolved = os.path.realpath(abs_path) if abs_path else ''
+    if not resolved.startswith(root + os.sep) or not resolved.lower().endswith('.pdf'):
         raise HTTPException(status_code=404, detail="原件不存在或已被清理")
+    category=os.path.relpath(resolved,root).split(os.sep)[0]
+    if category=='receipts':
+        require_page(user,'🏦 银行回单识别')
+    elif category=='invoices':
+        require_page(user,'🗄️ 历史数据查询')
+    else:
+        raise HTTPException(404,detail="原件不存在或已被清理")
 
     from fastapi.responses import FileResponse
 
     return FileResponse(
-        abs_path, media_type="application/pdf", filename=os.path.basename(abs_path)
+        resolved, media_type="application/pdf", filename=os.path.basename(resolved)
     )
 
 
@@ -837,7 +904,8 @@ def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_u
             up.file.seek(0)
             raw = up.file.read()
         except Exception as exc:
-            results.append({"file": name, "error": f"读取失败：{exc}"})
+            logging.exception("读取失败")
+            results.append({"file": name, "error": "读取失败"})
             continue
 
         if len(raw) > 15 * 1024 * 1024:
@@ -860,7 +928,8 @@ def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_u
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
                 text = "".join((page.extract_text() or "") for page in pdf.pages)
         except Exception as exc:
-            results.append({"file": name, "error": f"PDF 解析失败：{exc}"})
+            logging.exception("PDF 解析失败")
+            results.append({"file": name, "error": "PDF 解析失败"})
             continue
 
         if not text.strip():
@@ -871,7 +940,8 @@ def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_u
             reply = llm.chat_text(receipt_parser.build_prompt(text), temperature=0.1)
             data = llm.parse_json_reply(reply, default={})
         except Exception as exc:
-            results.append({"file": name, "error": f"AI 提取失败：{exc}"})
+            logging.exception("AI 提取失败")
+            results.append({"file": name, "error": "AI 提取失败"})
             continue
 
         if not isinstance(data, dict) or not data:
@@ -886,7 +956,8 @@ def extract_receipts(files: list[UploadFile] = File(...), user=Depends(current_u
                 record["原件路径"] = archive
             problems = receipt_parser.validate_receipt_record(record)
         except Exception as exc:
-            results.append({"file": name, "error": f"字段清洗失败：{exc}"})
+            logging.exception("字段清洗失败")
+            results.append({"file": name, "error": "字段清洗失败"})
             continue
 
         results.append({"file": name, "record": record, "problems": problems})
@@ -1035,10 +1106,10 @@ def index():
     # 必须重定向到 /app/，否则 index.html 里的相对路径（./finance.js）会 404
     if os.path.isdir(FRONTEND_DIR):
         return RedirectResponse("/app/")
-    return RedirectResponse("/api/docs")
+    raise HTTPException(404,'未安装工作台前端')
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="info")

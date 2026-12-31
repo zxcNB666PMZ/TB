@@ -41,6 +41,14 @@ def check_web():
         return False, f"{type(exc).__name__}: {str(exc)[:80]}"
 
 
+def check_workbench():
+    try:
+        r = requests.get('http://127.0.0.1:8000/api/health', timeout=8)
+        return r.status_code == 200 and r.json().get('ok') is True, f'HTTP {r.status_code}'
+    except (requests.RequestException, ValueError):
+        return False, '工作台健康检查失败'
+
+
 def check_bot():
     ok, out = sh("systemctl is-active finance-bot")
     return (out == "active"), f"systemd={out}"
@@ -98,7 +106,7 @@ def save_state(state):
 
 
 def main():
-    checks = {"网页": check_web(), "飞书机器人": check_bot(), "数据库": check_db()}
+    checks = {"工作台": check_workbench(), "网页": check_web(), "飞书机器人": check_bot(), "数据库": check_db()}
     state = load_state()
     lines, alerts = [], []
 
@@ -121,7 +129,7 @@ def main():
             + datetime.now().strftime("%m-%d %H:%M")
             + "\n"
             + "\n".join(alerts)
-            + "\n\n处理：systemctl restart finance-ai finance-bot"
+            + "\n\n请检查对应服务日志，工作台服务名为 finance-api。"
         )
         print("\n=== 告警 ===\n" + msg)
         send_alert(msg)

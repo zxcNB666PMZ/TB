@@ -69,6 +69,7 @@ window.openVip=async function(api,me,esc,money){
     btn.disabled=true;
     try{
       const r=await api('/api/vip/redeem',{method:'POST',body:JSON.stringify({code:find('textarea').value.trim()})});
+      window.dispatchEvent(new Event('vip-updated'));
       find('textarea').value='';msg.textContent='已增加 '+r.days+' 天，有效期至 '+time(r.expires);
       await refresh();
     }catch(e){msg.textContent=e.message}finally{btn.disabled=false}

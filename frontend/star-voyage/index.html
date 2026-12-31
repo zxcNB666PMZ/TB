@@ -128,12 +128,15 @@ $('#immerse-open').onclick=()=>setImmersion(true);$('#immerse-close').onclick=()
 <script src="./cashflow.js?v=20261211-analysis1"></script>
 <script src="./parity.js?v=ledger2"></script>
 <script src="./email-auth.js?v=20261210-booking1"></script>
-<script src="./vip.js?v=2"></script>
+<script src="./vip.js?v=3"></script>
 <style>
 #shop-links button{font-size:14px;width:auto;padding:0 8px;white-space:nowrap;border-radius:18px}
+#fin-vip-center.vip-active{display:inline-flex;align-items:center;gap:7px;border-radius:24px;border:1px solid #d7b46d;padding:0 9px 0 4px!important;background:#22233f;color:#fff4da}
+#fin-vip-center.vip-active::before{content:attr(data-initial);display:grid;place-items:center;width:26px;height:26px;border-radius:50%;border:1px solid #ffe6a8;background:linear-gradient(135deg,#ffefbd,#d5a24f);color:#312442;font:bold 16px Georgia,serif}
+#fin-vip-center.vip-active::after{content:"VIP";font:bold 12px Georgia,serif;letter-spacing:1px;color:#ffda88}
 </style>
 <script src="./vue.global.prod.js"></script>
-<script src="./shop.js?v=7"></script>
-<script src="./finance.js?v=shop3"></script>
+<script src="./shop.js?v=8"></script>
+<script src="./finance.js?v=vip-avatar1"></script>
 </body>
 </html>

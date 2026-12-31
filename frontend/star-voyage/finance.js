@@ -106,6 +106,7 @@
   }
 
   function logout(reload = true) {
+    stopVipBadge();
     token = "";
     me = null;
     shopApp?.unmount();
@@ -755,6 +756,41 @@
     }
   }
 
+  let stopVipBadge=()=>{};
+  function trackVip(button) {
+    const initial=Array.from(me.username.trim())[0]?.toUpperCase() || 'V';
+    let timer,version=0;
+    async function refresh(){
+      const id=++version;
+      clearTimeout(timer);
+      try {
+        const state=await api('/api/vip');
+        if(id!==version||!button.isConnected)return;
+        button.classList.toggle('vip-active',state.active);
+        button.dataset.initial=initial;
+        button.title=state.active?'VIP 会员 · 点击查看权益':'会员中心';
+        button.setAttribute('aria-label',state.active?'VIP 会员中心':'会员中心');
+        const remaining=Date.parse(state.expires)-Date.now();
+        timer=setTimeout(refresh,state.active&&remaining>0?Math.min(remaining+500,300000):300000);
+      }catch{
+        if(id!==version||!button.isConnected)return;
+        button.classList.remove('vip-active');
+        button.title='会员中心';
+        button.setAttribute('aria-label','会员中心');
+        timer=setTimeout(refresh,60000);
+      }
+    }
+    window.addEventListener('focus',refresh);
+    window.addEventListener('vip-updated',refresh);
+    stopVipBadge=()=>{
+      version++;
+      clearTimeout(timer);
+      window.removeEventListener('focus',refresh);
+      window.removeEventListener('vip-updated',refresh);
+    };
+    refresh();
+  }
+
   function addUserBadge() {
     const tools = document.querySelector("header .tools");
     if (!tools || $("#fin-user-badge")) return;
@@ -773,6 +809,7 @@
     vipButton.style.cssText='width:auto;padding:0 10px;white-space:nowrap;font-size:13px';
     vipButton.onclick=()=>window.openVip(api,me,esc,money);
     tools.prepend(vipButton);
+    trackVip(vipButton);
     const links=document.createElement('span');
     links.id='shop-links';
     links.style.cssText='display:flex;gap:12px;align-items:center;font-size:14px;white-space:nowrap';

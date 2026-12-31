@@ -74,6 +74,7 @@ window.mountShop=function(host,api,manager,admin){
     this.busy=true;
     try{
       const result=await this.api('/confirm',{ref:this.refNo});
+      window.dispatchEvent(new Event('vip-updated'));
       this.notice='已核验，会员有效期至 '+new Date(result.expires).toLocaleString();
     }catch(e){this.notice=e.message}finally{this.busy=false}
  },

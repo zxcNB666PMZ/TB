@@ -10,3 +10,20 @@ dialog,.box{border:0;border-radius:18px;padding:26px;background:white;color:inhe
 .codes{width:100%;border-collapse:collapse;text-align:left;font-variant-numeric:tabular-nums;background:white}
 .codes th,.codes td{padding:10px 14px;white-space:nowrap;border-bottom:1px solid #d8e4f2}
 .codes th{position:sticky;top:0;background:#e8edf6;color:#17243e}
+.orders{font-variant-numeric:tabular-nums}
+.orders .balance{background:#152957;color:#fff;display:flex;justify-content:space-between;align-items:center;padding:22px 4%;border-radius:16px;gap:16px;flex-wrap:wrap}
+.orders .balance strong{display:block;font-size:clamp(26px,4vw,40px);line-height:1.4}
+.orders dl{margin:0;display:grid;grid-template-columns:1fr auto;gap:6px 28px}
+.orders dd{margin:0;text-align:right}
+.orders .filters,.orders .order-detail{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
+.orders .filters input,.orders .filters select{width:auto;max-width:100%;min-width:0}
+.orders .filters input[type=search]{flex:1 1 190px}
+.orders .sheet{overflow:auto;border-radius:12px;max-height:65vh}
+.orders .codes small{display:block;color:#526580}
+.orders .codes td:nth-child(4),.orders .codes th:nth-child(4){text-align:right}
+.orders .codes td:first-child{white-space:normal;overflow-wrap:anywhere;min-width:200px}
+.orders .order-detail{margin:0;white-space:normal}
+.orders .received{color:#12684e}
+.orders .returned{color:#9c362f}
+.orders summary,.orders a{color:#214ca0;cursor:pointer;text-decoration:underline}
+.orders details{padding:16px 0;border-top:1px solid #cdd7e6}

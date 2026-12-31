@@ -85,12 +85,24 @@ def register(app, current_user, require_admin):
                          description=g['description'],design=g['design'],available=not closed and afdian_pay.available(g,user))
                     for g in c.fetchall()]
 
+    @router.get('/orders')
+    def my_orders(user=Depends(current_user)):
+        with db.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as c:
+            c.execute("""SELECT s.ref,s.name,s.cents,s.refunded,s.created AT TIME ZONE 'UTC' AS booked,
+                                t.days,t.expires
+                         FROM shop_checkouts t JOIN shop_sales s ON s.ref=t.ref
+                         WHERE t.username=%s ORDER BY s.created DESC,s.ref LIMIT 30""",(user['username'],))
+            return c.fetchall()
+
     @router.get('/manage')
     def manage(user=Depends(admin)):
         with db.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as c:
             c.execute('SELECT * FROM shop_goods ORDER BY id')
             goods=c.fetchall()
-            c.execute('SELECT * FROM shop_sales ORDER BY created DESC,ref')
+            c.execute("""SELECT s.*,s.created AT TIME ZONE 'UTC' AS booked,
+                                t.ref IS NOT NULL AS verified,t.username,t.days,t.expires
+                         FROM shop_sales s LEFT JOIN shop_checkouts t ON s.ref=t.ref
+                         ORDER BY s.created DESC,s.ref""")
             return {'goods':goods,'sales':c.fetchall(),'payment_enabled':afdian_pay.enabled(),'trial':afdian_pay.trial()}
 
     @router.post('/manage/products',dependencies=[Depends(admin)])

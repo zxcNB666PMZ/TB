@@ -64,7 +64,7 @@ $('#date').textContent=new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeri
 function setupMotion(){if(!window.gsap||!window.ScrollTrigger||!window.CustomEase)return;gsap.registerPlugin(ScrollTrigger,CustomEase);CustomEase.create('voyage','0.16,1,0.3,1');motion=gsap.matchMedia();motion.add('(prefers-reduced-motion: no-preference)',()=>{gsap.fromTo('.intro',{autoAlpha:0,y:24},{autoAlpha:1,y:0,duration:.8,stagger:.075,ease:'voyage'});gsap.utils.toArray('#home .reveal').forEach(el=>{const children=el.querySelectorAll('.stagger');const tl=gsap.timeline({scrollTrigger:{trigger:el,start:'top 94%',once:true},defaults:{ease:'voyage'}});tl.fromTo(el,{autoAlpha:0,y:32},{autoAlpha:1,y:0,duration:.7});if(children.length)tl.fromTo(children,{autoAlpha:0,y:12},{autoAlpha:1,y:0,duration:.45,stagger:.075},.15)});return()=>{}})}setupMotion();
 $$('.glow').forEach(el=>el.addEventListener('pointermove',e=>{if(e.pointerType==='touch'||reduced.matches)return;const r=el.getBoundingClientRect();el.style.setProperty('--mx',e.clientX-r.left+'px');el.style.setProperty('--my',e.clientY-r.top+'px')}));
 let switching=false;async function transition(update){if(switching)return;switching=true;try{if(reduced.matches){update()}else if(document.startViewTransition){await document.startViewTransition(update).finished}else if(window.gsap){await new Promise(resolve=>gsap.to('.transition-wash',{opacity:.9,duration:.4,ease:'voyage',onComplete:()=>{update();gsap.to('.transition-wash',{opacity:0,duration:.4,ease:'voyage',onComplete:resolve})}}))}else update()}finally{switching=false}}
-function go(id){if(window.finCanPage&&!window.finCanPage(id))return;if(!['home','projects','ideas','receipts','recon','flow','users','integrations','logs'].includes(id))return;transition(()=>{['home','projects','ideas','receipts','recon','flow','users','integrations','logs'].forEach(p=>$('#'+p).classList.toggle('hidden',p!==id));$$('nav button').forEach(b=>{const active=b.dataset.page===id;b.setAttribute('aria-selected',active);b.tabIndex=active?0:-1});window.scrollTo({top:0,behavior:'instant'});if(window.ScrollTrigger)ScrollTrigger.refresh();if(window.gsap&&!reduced.matches&&id!=='home')gsap.fromTo('#'+id+' .project',{autoAlpha:0,y:24},{autoAlpha:1,y:0,duration:.6,stagger:.075,ease:'voyage'})})}
+function go(id){if(window.finCanPage&&!window.finCanPage(id))return;if(!['home','projects','ideas','receipts','recon','flow','users','integrations','logs','shop'].includes(id))return;transition(()=>{['home','projects','ideas','receipts','recon','flow','users','integrations','logs','shop'].forEach(p=>$('#'+p)?.classList.toggle('hidden',p!==id));$$('nav button').forEach(b=>{const active=b.dataset.page===id;b.setAttribute('aria-selected',active);b.tabIndex=active?0:-1});window.scrollTo({top:0,behavior:'instant'});if(window.ScrollTrigger)ScrollTrigger.refresh();if(window.gsap&&!reduced.matches&&id!=='home')gsap.fromTo('#'+id+' .project',{autoAlpha:0,y:24},{autoAlpha:1,y:0,duration:.6,stagger:.075,ease:'voyage'})})}
 $$('[data-page]').forEach(b=>b.onclick=()=>go(b.dataset.page));$$('[data-go]').forEach(b=>b.onclick=()=>go(b.dataset.go));$('nav').onkeydown=e=>{const tabs=$$('nav button');let i=tabs.indexOf(document.activeElement);if(i<0)return;if(e.key==='ArrowRight')i=(i+1)%tabs.length;else if(e.key==='ArrowLeft')i=(i+tabs.length-1)%tabs.length;else if(e.key==='Home')i=0;else if(e.key==='End')i=tabs.length-1;else return;e.preventDefault();tabs[i].focus();go(tabs[i].dataset.page)};
 const storedTheme=read('star-theme','dusk');document.body.dataset.theme=storedTheme;
 function themeLabel(){$('#theme').setAttribute('aria-label',document.body.dataset.theme==='moon'?'切换暮光主题':'切换月夜主题')}themeLabel();$('#theme').onclick=()=>transition(()=>{const t=document.body.dataset.theme==='moon'?'dusk':'moon';document.body.dataset.theme=t;save('star-theme',t);themeLabel()});
@@ -130,15 +130,10 @@ $('#immerse-open').onclick=()=>setImmersion(true);$('#immerse-close').onclick=()
 <script src="./email-auth.js?v=20261210-booking1"></script>
 <script src="./vip.js?v=1"></script>
 <style>
-#shop-panel{padding:0;width:min(1440px,96vw);max-width:100vw;height:94dvh;max-height:100dvh;background:#211d35;color:#fff2e7;border:1px solid var(--line);overflow:hidden}
-#shop-panel[open]{display:flex;flex-direction:column}
-#shop-panel::backdrop{background:#161329bb}
-#shop-panel .shop-bar{display:flex;align-items:center;justify-content:space-between;padding:8px 16px;color:var(--gold)}
-#shop-panel iframe{border:0;width:100%;flex:1;min-height:0}
-#shop-panel p{margin:24px}
 #shop-links button{font-size:14px;width:auto;padding:0 8px;white-space:nowrap;border-radius:18px}
-@media(max-width:700px){#shop-panel{width:100vw;height:100dvh;border-radius:0}}
 </style>
-<script src="./finance.js?v=shop2"></script>
+<script src="./vue.global.prod.js"></script>
+<script src="./shop.js?v=3"></script>
+<script src="./finance.js?v=shop3"></script>
 </body>
 </html>

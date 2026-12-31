@@ -44,6 +44,7 @@ import invoice_booking
 import ledger_history
 import admin_ops
 import vip
+import shop_module
 import statement_templates
 import cashflow_analysis
 
@@ -134,6 +135,7 @@ async def lifespan(_app):
         ledger_history.ensure_schema()
         admin_ops.ensure_schema()
         vip.ensure_schema()
+        shop_module.ensure_schema()
         print("[startup] 数据库连接正常，表结构已就绪", flush=True)
     except Exception:
         logging.exception("8000 数据库初始化失败")
@@ -1006,9 +1008,7 @@ invoice_booking.register_admin_routes(app,current_user,require_admin)
 ledger_history.register(app,current_user,require_admin)
 admin_ops.register(app,current_user,require_admin)
 vip.register(app,current_user,require_page)
-if os.path.isfile(os.path.join(os.getenv('SHOP_DATA','/opt/finance-shop'),'shop.sqlite')):
-    from storefront.shop import app as shop_app
-    app.mount('/api/shop',shop_app)
+shop_module.register(app,current_user,require_admin)
 from workbench_features import csv_response
 statement_templates.register(app,current_user,require_page,csv_response)
 cashflow_analysis.register(app,current_user,require_page)

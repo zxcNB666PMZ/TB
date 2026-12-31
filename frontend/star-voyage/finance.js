@@ -108,6 +108,9 @@
   function logout(reload = true) {
     token = "";
     me = null;
+    shopApp?.unmount();
+    shopApp=null;
+    document.getElementById('shop')?.remove();
     localStorage.removeItem(TOKEN_KEY);
     document.querySelectorAll('dialog[open]').forEach(d => d.close());
     document.querySelectorAll('.subpage').forEach(p => { p.innerHTML = ''; p.classList.add('hidden'); });
@@ -119,6 +122,7 @@
     if (reload) buildLogin();
   }
 
+  let shopApp=null;
   async function ensureLogin() {
     if (!token) { buildLogin(); return false; }
     try {
@@ -773,24 +777,19 @@
     links.id='shop-links';
     links.style.cssText='display:flex;gap:12px;align-items:center;font-size:14px;white-space:nowrap';
     function openShop(path) {
-      const panel=document.createElement('dialog');
-      panel.id='shop-panel';
-      panel.setAttribute('aria-label','商城');
-      panel.innerHTML='<div class="shop-bar"><button type="button">← 返回工作台</button><span>商城账号独立登录</span></div>';
-      panel.querySelector('button').onclick=()=>panel.close();
-      panel.onclose=()=>panel.remove();
-      if(location.protocol==='https:'||['localhost','127.0.0.1'].includes(location.hostname)){
-        const frame=document.createElement('iframe');
-        frame.title='星屿数字商店';
-        frame.src='/api/shop/'+path;
-        panel.append(frame);
-      }else{
-        const hint=document.createElement('p');
-        hint.textContent='当前连接未加密。请在已配置连接的电脑上双击“打开商城”，从本机工作台进入。';
-        panel.append(hint);
+      let section=$('#shop');
+      if(!section){
+        section=document.createElement('section');
+        section.id='shop';
+        section.className='subpage hidden';
+        section.setAttribute('aria-label','商城');
+        $('#projects').after(section);
       }
-      document.body.append(panel);
-      panel.showModal();
+      shopApp?.unmount();
+      const host=document.createElement('div');
+      section.replaceChildren(host);
+      shopApp=window.mountShop(host,api,isAdmin(),!!path);
+      window.go('shop');
     }
     for(const [name,path] of [['商城首页',''],['商城管理','admin']]){
       if(path&&!isAdmin())continue;

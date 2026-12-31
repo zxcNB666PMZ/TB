@@ -4,7 +4,7 @@ import os
 import secrets
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+import afdian_pay
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi import APIRouter, Depends, HTTPException, Response
 from psycopg2.extras import RealDictCursor
@@ -31,6 +31,9 @@ def ensure_schema():
         """)
 
 
+    afdian_pay.ensure_schema()
+
+
 def issuer():
     key=Ed25519PrivateKey.from_private_bytes((Path(os.getenv('SHOP_DATA','/opt/finance-shop'))/'issuer.key').read_bytes())
     if key.public_key().public_bytes_raw()!=vip.ISSUER.public_bytes_raw():
@@ -45,6 +48,7 @@ class Product(BaseModel):
     cents:int=Field(gt=0,le=100000000)
     description:str=Field(min_length=1,max_length=800)
     design:Literal['月卡','季卡','年卡','表格','工具']
+    plan_id:str=Field(default='',pattern=r'^(?:[A-Za-z0-9_-]{1,80})?$')
     url:str=Field(max_length=1024)
     visible:bool
     stock:int=Field(ge=0,le=1000000)
@@ -72,10 +76,10 @@ def register(app, current_user, require_admin):
     @router.get('/products')
     def products(user=Depends(current_user)):
         with db.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as c:
-            c.execute("""SELECT id,name,category,cents,description,design,
-                (stock>0 AND url!='') AS available, CASE WHEN stock>0 THEN url ELSE '' END AS url
-                FROM shop_goods WHERE visible ORDER BY id""")
-            return c.fetchall()
+            c.execute("SELECT * FROM shop_goods WHERE visible ORDER BY id")
+            return [dict(id=g['id'],name=g['name'],category=g['category'],cents=g['cents'],
+                         description=g['description'],design=g['design'],available=afdian_pay.available(g))
+                    for g in c.fetchall()]
 
     @router.get('/manage')
     def manage(user=Depends(admin)):
@@ -83,26 +87,20 @@ def register(app, current_user, require_admin):
             c.execute('SELECT * FROM shop_goods ORDER BY id')
             goods=c.fetchall()
             c.execute('SELECT * FROM shop_sales ORDER BY created DESC,ref')
-            return {'goods':goods,'sales':c.fetchall()}
+            return {'goods':goods,'sales':c.fetchall(),'payment_enabled':afdian_pay.enabled()}
 
     @router.post('/manage/products',dependencies=[Depends(admin)])
     def save(p:Product):
-        if p.url:
-            try:
-                u=urlsplit(p.url)
-                good=u.scheme=='https' and u.netloc=='catfk.com' and u.path.strip('/') and not u.path.startswith('/merchant') and not any(ord(s)<=32 or s==chr(92) for s in p.url)
-            except ValueError:
-                good=False
-            if not good:
-                raise HTTPException(400,'请填写 https://catfk.com/ 开头的买家商品链接，不能用商户后台链接')
+        if p.url and not afdian_pay.valid_url(p.url):
+            raise HTTPException(400,'请填写 https://afdian.com/a/ 开头的创作者链接或爱发电方案链接')
         with db.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as c:
-            vals=(p.name,p.category,p.cents,p.description,p.design,p.url,p.visible,p.stock)
+            vals=(p.name,p.category,p.cents,p.description,p.design,p.url,p.visible,p.stock,p.plan_id)
             if p.id:
-                c.execute('UPDATE shop_goods SET name=%s,category=%s,cents=%s,description=%s,design=%s,url=%s,visible=%s,stock=%s WHERE id=%s',(*vals,p.id))
+                c.execute('UPDATE shop_goods SET name=%s,category=%s,cents=%s,description=%s,design=%s,url=%s,visible=%s,stock=%s,plan_id=%s WHERE id=%s',(*vals,p.id))
                 if not c.rowcount:
                     raise HTTPException(404,'商品不存在')
             else:
-                c.execute('INSERT INTO shop_goods(name,category,cents,description,design,url,visible,stock) VALUES(%s,%s,%s,%s,%s,%s,%s,%s)',vals)
+                c.execute('INSERT INTO shop_goods(name,category,cents,description,design,url,visible,stock,plan_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)',vals)
         return {'ok':True}
 
     @router.post('/manage/sales')
@@ -160,5 +158,6 @@ def register(app, current_user, require_admin):
                 codes.append('VIP1-'+base64.urlsafe_b64encode(raw+key.sign(b'pmz-vip1:'+raw)).decode())
             c.execute('INSERT INTO shop_exports(batch,actor) VALUES(%s,%s)',(bid,user['username']))
         return {'codes':'\r\n'.join(codes)}
+    afdian_pay.register(router,current_user)
     app.include_router(router)
 

@@ -12,37 +12,46 @@ window.mountShop=function(host,api,manager,admin){
 <div class="tabs"><button v-for="c in categories" :aria-pressed="c===cat" @click="cat=c">{{c}}</button></div>
 <div class="grid"><button class="card" v-for="g in shown" :key="g.id" @click="detail(g)">
 <div class="art" :data-d="g.design"><span>✦　{{g.category}}</span><strong>{{mark(g)}}</strong><em>{{g.design}}</em></div>
-<div class="line"><b>{{g.name}}</b><span>↗</span></div><div class="line"><strong>{{money(g.cents)}}</strong><small>{{g.available?'前往云猫购买':'暂未开售'}}</small></div></button></div>
+<div class="line"><b>{{g.name}}</b><span>↗</span></div><div class="line"><strong>{{money(g.cents)}}</strong><small>{{g.available?'前往爱发电购买':'暂未开售'}}</small></div></button></div>
 <p v-if="!shown.length">{{error||'没有符合条件的商品'}} <button @click="q='';cat='全部';load()">重新查看全部</button></p>
-<footer>星屿数字商店　 /　 数字商品由云猫寄售交付</footer>
+<footer>星屿数字商店　 /　 VIP 付款由爱发电处理</footer>
 <dialog ref="dialog" @click.self="$refs.dialog.close()"><section><button class="close" aria-label="关闭" @click="$refs.dialog.close()">×</button>
-<template v-if="selected"><h2>{{selected.name}}</h2><p>{{selected.description}}</p><p v-if="selected.category==='会员卡'">仅限已有财务工作台账号使用。VIP 月报需流水权限，不含账号审批或管理权限。</p><h2>{{money(selected.cents)}}</h2><p>在云猫寄售核对商品与实付金额，付款后请保存订单号和发货内容。</p>
-<a v-if="selected.available" class="primary" :href="selected.url" target="_blank" rel="noopener noreferrer">前往云猫购买 ↗</a><button v-else disabled>暂未开售</button></template>
-<template v-else><h2>{{help}}</h2><p v-if="help==='订单查询'">打开云猫寄售，选择顶部的「订单查询/投诉」，按下单时留存的信息查询。售后请提供订单号，不要公开卡密。</p>
-<template v-else><h3>购买与发货</h3><p>登录商城后在商品详情点击「前往云猫购买」，在云猫完成支付并领取发货内容。未收到商品可在云猫订单页申请售后。</p><h3>会员兑换</h3><p>登录已获批准的财务工作台账号，打开「会员中心」，粘贴完整兑换码。月度收支报告需已有流水权限。</p></template>
-<a class="primary" href="https://catfk.com/" target="_blank" rel="noopener noreferrer">打开云猫寄售 ↗</a></template></section></dialog>
+<template v-if="selected"><h2>{{selected.name}}</h2><p>{{selected.description}}</p><p v-if="selected.category==='会员卡'">仅限已有财务工作台账号使用。VIP 月报需流水权限，不含账号审批或管理权限。</p><h2>{{money(selected.cents)}}</h2>
+<button v-if="selected.available&&!checkout" :disabled="busy" @click="startPayment">生成付款绑定码</button>
+<div v-else-if="checkout">
+<p>本次开通 {{checkout.days}} 天，实付 {{money(checkout.cents)}}。复制下方绑定码，粘贴到爱发电的订单留言中。仅选对应方案的 1 份，不要加价、使用兑换码或重复付款。</p>
+<input readonly :value="checkout.memo" aria-label="付款绑定码" @focus="$event.target.select()">
+<a class="primary" :href="checkout.url" target="_blank" rel="noopener noreferrer">前往爱发电付款 ↗</a>
+<p>付款后查看会员中心。未到账请在「订单查询」补查，漏填留言请联系管理员。</p></div>
+<button v-else disabled>暂未开售</button></template>
+<template v-else><h2>{{help}}</h2><form v-if="help==='订单查询'" @submit.prevent="confirmPayment">
+<label>爱发电订单号<input required v-model.trim="refNo" inputmode="numeric"></label>
+<button :disabled="busy">核验付款并开通 VIP</button></form>
+<p v-else>先生成付款绑定码，在爱发电下单时原样填写到留言。核实付款后自动开通，未到账时用订单号补查。请勿向他人透露绑定码。</p>
+</template><p role="status">{{notice}}</p></section></dialog>
 </main>
-<main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p>
+<main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p><p>{{paymentEnabled?'爱发电已启用，需核对方案和售价':'爱发电未启用：请先在服务器配置创作者 ID、API Token 和开关。'}}</p>
 <template v-if="logged"><div class="tabs"><button v-for="t in tabs" :aria-pressed="tab===t" @click="tab=t;error='';edit=null;load()">{{t}}</button></div>
 <template v-if="tab==='兑换码'"><form class="box" @submit.prevent="issue">
 <label>选择会员商品<select required v-model="batch.product"><option v-for="g in goods.filter(g=>g.category==='会员卡')" :value="g.id">{{g.name}} · {{days[g.design]}} 天</option></select></label>
 <label>数量（1 至 500）<input required type="number" min="1" max="500" v-model="batch.quantity"></label><button class="primary" :disabled="busy">生成兑换码</button></form>
-<p>每行一枚兑换码。请勿将同一批次重复导入云猫。</p>
+<p>每行一枚兑换码。请勿将同一批次重复导入爱发电。</p>
 <div class="item" v-for="b in batches"><b>{{b.title}} · {{b.days}} 天 × {{b.quantity}}</b><span>{{b.actor}} · {{b.created}} UTC · {{b.id.slice(0,8)}}</span><button @click="download(b)">{{b.downloads?'再次导出':'导出 TXT'}}</button></div></template>
 <template v-else-if="tab==='商品管理'">
 <form v-if="edit" class="box" @submit.prevent="save"><h2>{{edit.id?'编辑商品':'新增商品'}}</h2>
 <label>名称<input v-model.trim="edit.name" required maxlength="60"></label><label>分类<input v-model.trim="edit.category" required maxlength="20"></label>
 <label>售价（元）<input type="number" min=".01" step=".01" v-model="edit.price" required></label><label>可售库存（手动核对）<input type="number" min="0" v-model="edit.stock" required></label>
 <label>商品封面<select v-model="edit.design"><option v-for="d in ['月卡','季卡','年卡','表格','工具']">{{d}}</option></select></label>
-<label>云猫买家商品链接<input type="url" v-model.trim="edit.url" placeholder="留空仅展示"></label>
+<label>爱发电创作者或方案链接<input type="url" v-model.trim="edit.url" placeholder="https://afdian.com/a/..."></label>
+<label>爱发电方案 ID（plan_id）<input v-model.trim="edit.plan_id" placeholder="仅支持固定金额会员方案"></label>
 <label>商品介绍<textarea v-model.trim="edit.description" required maxlength="800"></textarea></label>
 <label><input type="checkbox" v-model="edit.visible"> 在商城展示</label><div><button class="primary">保存商品</button> <button type="button" @click="edit=null">取消</button></div></form>
 <template v-else><button class="primary" @click="edit={category:'办公模板',stock:0,visible:false,url:'',design:'表格'}">新增商品</button>
-<div class="item" v-for="g in goods"><b>{{g.name}}</b><span>{{money(g.cents)}}　库存 {{g.stock}}</span><span>{{!g.visible?'已下架':g.stock&&g.url?'可购买':'仅展示'}}</span><button @click="edit={...g,visible:!!g.visible,price:g.cents/100}">编辑</button></div></template></template>
-<template v-else><h2>已核实收入 {{money(total)}}</h2><p>按已登记实付金额合计，扣除已标记全额退款的订单，未扣平台费用。请先在云猫核实，每单登记一件。</p>
-<form class="box" @submit.prevent="addSale"><label>云猫订单号<input required v-model.trim="order.ref" pattern="[a-zA-Z0-9_\-]{3,80}"></label><label>商品<select required v-model="order.product"><option v-for="g in goods" :value="g.id">{{g.name}}</option></select></label><label>实付金额（元）<input required type="number" step=".01" min=".01" v-model="order.price"></label><button class="primary">登记已付款订单</button></form>
+<div class="item" v-for="g in goods"><b>{{g.name}}</b><span>{{money(g.cents)}}　库存 {{g.stock}}</span><span>{{!g.visible?'已下架':paymentEnabled&&g.stock&&g.url&&g.plan_id&&g.category==='会员卡'&&days[g.design]?'可购买':'仅展示'}}</span><button @click="edit={...g,visible:!!g.visible,price:g.cents/100}">编辑</button></div></template></template>
+<template v-else><h2>已核实收入 {{money(total)}}</h2><p>按已登记实付金额合计，扣除已标记全额退款的订单，未扣平台费用。请先在爱发电核实，每单登记一件。</p>
+<form class="box" @submit.prevent="addSale"><label>爱发电订单号<input required v-model.trim="order.ref" pattern="[a-zA-Z0-9_\-]{3,80}"></label><label>商品<select required v-model="order.product"><option v-for="g in goods" :value="g.id">{{g.name}}</option></select></label><label>实付金额（元）<input required type="number" step=".01" min=".01" v-model="order.price"></label><button class="primary">登记已付款订单</button></form>
 <div class="item" v-for="s in sales"><b>{{s.name}}</b><span>{{s.ref}} · {{s.created}} UTC</span><span>{{money(s.cents)}}</span><button v-if="!s.refunded" @click="refund(s)">标记已退款</button><span v-else>已退款</span></div></template></template></main>`,
- data:()=>({admin,manager,days:{月卡:30,季卡:90,年卡:365},batch:{quantity:1},batches:[],busy:false,logged:manager,tab:'商品管理',q:'',cat:'全部',goods:[],sales:[],order:{},error:'',edit:null,selected:null,help:''}),
+ data:()=>({admin,manager,checkout:null,refNo:'',notice:'',paymentEnabled:false,days:{月卡:30,季卡:90,年卡:365},batch:{quantity:1},batches:[],busy:false,logged:manager,tab:'商品管理',q:'',cat:'全部',goods:[],sales:[],order:{},error:'',edit:null,selected:null,help:''}),
  computed:{
  tabs(){return ['商品管理','订单与收入','兑换码']},
  featured(){return this.goods.find(g=>g.design==='年卡')||this.goods[0]},
@@ -52,7 +61,22 @@ window.mountShop=function(host,api,manager,admin){
  },
  methods:{
  money:n=>'¥'+(n/100).toFixed(2),mark:g=>({'表格':'XLSX','工具':'TOOL'}[g.design]||'VIP'),
- open(){this.selected=null;this.$refs.dialog.showModal()},detail(g){this.open();this.selected=g},
+ async startPayment(){
+    this.busy=true;
+    const selected=this.selected;
+    try{
+      const result=await this.api('/checkout/'+selected.id,{});
+      if(this.selected===selected)this.checkout=result;
+    }catch(e){this.notice=e.message}finally{this.busy=false}
+ },
+ async confirmPayment(){
+    this.busy=true;
+    try{
+      const result=await this.api('/confirm',{ref:this.refNo});
+      this.notice='已核验，会员有效期至 '+new Date(result.expires).toLocaleString();
+    }catch(e){this.notice=e.message}finally{this.busy=false}
+ },
+ open(){this.notice='';this.checkout=null;this.selected=null;this.$refs.dialog.showModal()},detail(g){this.open();this.selected=g},
  api(url,data){return api('/api/shop'+url,data?{method:'POST',body:JSON.stringify(data)}:{})},
  switchView(next){
     if(next&&!this.manager)return;
@@ -72,7 +96,7 @@ window.mountShop=function(host,api,manager,admin){
       }else{
         const d=await this.api('/manage');
         if(this.request!==request)return;
-        this.goods=d.goods;
+        this.paymentEnabled=d.payment_enabled;this.goods=d.goods;
         this.sales=d.sales;
         if(this.tab==='兑换码')this.batches=await this.api('/batches');
       }

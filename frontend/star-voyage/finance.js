@@ -114,6 +114,7 @@
     const badge = $("#fin-user-badge");
     if (badge) badge.remove();
     document.getElementById('fin-vip-center')?.remove();
+    document.getElementById('shop-links')?.remove();
     if (logState.timer) { clearInterval(logState.timer); logState.timer = null; }
     if (reload) buildLogin();
   }
@@ -768,6 +769,16 @@
     vipButton.style.cssText='width:auto;padding:0 10px;white-space:nowrap;font-size:13px';
     vipButton.onclick=()=>window.openVip(api,me,esc,money);
     tools.prepend(vipButton);
+    const links=document.createElement('span');
+    links.id='shop-links';
+    links.style.cssText='display:flex;gap:12px;align-items:center;font-size:14px;white-space:nowrap';
+    const base=location.protocol==='http:'&&location.hostname==='8.140.220.172'?'http://127.0.0.1:8000/api/shop/':'/api/shop/';
+    for(const [name,path] of [['商城首页',''],['商城管理','admin']]){
+      if(path&&!isAdmin())continue;
+      const a=document.createElement('a');
+      a.textContent=name;a.href=base+path;a.style.color='inherit';links.append(a);
+    }
+    tools.prepend(links);
   }
 
   /* ---------------- 流水导入 / 查询 ---------------- */

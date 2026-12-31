@@ -1006,6 +1006,9 @@ invoice_booking.register_admin_routes(app,current_user,require_admin)
 ledger_history.register(app,current_user,require_admin)
 admin_ops.register(app,current_user,require_admin)
 vip.register(app,current_user,require_page)
+if os.path.isfile(os.path.join(os.getenv('SHOP_DATA','/opt/finance-shop'),'shop.sqlite')):
+    from storefront.shop import app as shop_app
+    app.mount('/api/shop',shop_app)
 from workbench_features import csv_response
 statement_templates.register(app,current_user,require_page,csv_response)
 cashflow_analysis.register(app,current_user,require_page)

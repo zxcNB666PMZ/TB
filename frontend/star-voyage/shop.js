@@ -31,7 +31,7 @@ window.mountShop=function(host,api,manager,admin){
 <p v-else>先生成付款绑定码，在爱发电下单时原样填写到留言。核实付款后自动开通，未到账时用订单号补查。请勿向他人透露绑定码。</p>
 </template><p role="status">{{notice}}</p></section></dialog>
 </main>
-<main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p><p>{{paymentEnabled==='trial'?'仅 admin 可核验一笔 0.50 元月卡，未公开发售':paymentEnabled?'爱发电已启用，需核对方案和售价':'爱发电未启用'}}</p>
+<main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p><p>{{paymentEnabled==='trial'?'仅 admin 可核验一笔 5 元月卡，未公开发售':paymentEnabled?'爱发电已启用，需核对方案和售价':'爱发电未启用'}}</p>
 <template v-if="logged"><div class="tabs"><button v-for="t in tabs" :aria-pressed="tab===t" @click="tab=t;error='';edit=null;load()">{{t}}</button></div>
 <template v-if="tab==='兑换码'"><form class="box" @submit.prevent="issue">
 <label>选择会员商品<select required v-model="batch.product"><option v-for="g in goods.filter(g=>g.category==='会员卡')" :value="g.id">{{g.name}} · {{days[g.design]}} 天</option></select></label>

@@ -42,7 +42,7 @@ def trial_access(user):
 def available(g,user=None):
     if trial():
         return bool(user and trial_access(user) and g['id']==1 and g['visible']
-                    and g['cents']==50 and os.getenv('AFDIAN_TRIAL_PLAN_CENTS')=='50'
+                    and g['cents']==500 and os.getenv('AFDIAN_TRIAL_PLAN_CENTS','500')=='500'
                     and g['design']=='月卡' and g['category']=='会员卡'
                     and g['plan_id'] and g['plan_id']==os.getenv('AFDIAN_TRIAL_PLAN')
                     and valid_url(g['url']))

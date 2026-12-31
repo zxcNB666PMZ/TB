@@ -129,6 +129,16 @@ $('#immerse-open').onclick=()=>setImmersion(true);$('#immerse-close').onclick=()
 <script src="./parity.js?v=ledger2"></script>
 <script src="./email-auth.js?v=20261210-booking1"></script>
 <script src="./vip.js?v=1"></script>
-<script src="./finance.js?v=shop1"></script>
+<style>
+#shop-panel{padding:0;width:min(1440px,96vw);max-width:100vw;height:94dvh;max-height:100dvh;background:#211d35;color:#fff2e7;border:1px solid var(--line);overflow:hidden}
+#shop-panel[open]{display:flex;flex-direction:column}
+#shop-panel::backdrop{background:#161329bb}
+#shop-panel .shop-bar{display:flex;align-items:center;justify-content:space-between;padding:8px 16px;color:var(--gold)}
+#shop-panel iframe{border:0;width:100%;flex:1;min-height:0}
+#shop-panel p{margin:24px}
+#shop-links button{font-size:14px;width:auto;padding:0 8px;white-space:nowrap;border-radius:18px}
+@media(max-width:700px){#shop-panel{width:100vw;height:100dvh;border-radius:0}}
+</style>
+<script src="./finance.js?v=shop2"></script>
 </body>
 </html>

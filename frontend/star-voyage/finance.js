@@ -772,11 +772,33 @@
     const links=document.createElement('span');
     links.id='shop-links';
     links.style.cssText='display:flex;gap:12px;align-items:center;font-size:14px;white-space:nowrap';
-    const base=location.protocol==='http:'&&location.hostname==='8.140.220.172'?'http://127.0.0.1:8000/api/shop/':'/api/shop/';
+    function openShop(path) {
+      const panel=document.createElement('dialog');
+      panel.id='shop-panel';
+      panel.setAttribute('aria-label','商城');
+      panel.innerHTML='<div class="shop-bar"><button type="button">← 返回工作台</button><span>商城账号独立登录</span></div>';
+      panel.querySelector('button').onclick=()=>panel.close();
+      panel.onclose=()=>panel.remove();
+      if(location.protocol==='https:'||['localhost','127.0.0.1'].includes(location.hostname)){
+        const frame=document.createElement('iframe');
+        frame.title='星屿数字商店';
+        frame.src='/api/shop/'+path;
+        panel.append(frame);
+      }else{
+        const hint=document.createElement('p');
+        hint.textContent='当前连接未加密。请在已配置连接的电脑上双击“打开商城”，从本机工作台进入。';
+        panel.append(hint);
+      }
+      document.body.append(panel);
+      panel.showModal();
+    }
     for(const [name,path] of [['商城首页',''],['商城管理','admin']]){
       if(path&&!isAdmin())continue;
-      const a=document.createElement('a');
-      a.textContent=name;a.href=base+path;a.style.color='inherit';links.append(a);
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent=name;
+      button.onclick=()=>openShop(path);
+      links.append(button);
     }
     tools.prepend(links);
   }

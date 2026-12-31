@@ -38,7 +38,8 @@ def setup(app,connect):
             return Response(status_code=403)
         r=await call_next(req)
         r.headers['Cache-Control']='no-store'
-        r.headers['X-Frame-Options']='DENY'
+        r.headers['X-Frame-Options']='SAMEORIGIN'
+        r.headers['Content-Security-Policy']="frame-ancestors 'self'; base-uri 'none'; object-src 'none'"
         return r
 
     @app.get('/account')

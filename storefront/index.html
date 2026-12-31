@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>星屿数字商店</title><link rel="stylesheet" href="./shop.css">
 <body><div id="app" v-cloak>
-<header><nav><a class="logo" href="./"><i>✦</i> 星屿数字商店</a><a href="/app/">工作台</a><span></span>
+<header><nav><a class="logo" href="./"><i>✦</i> 星屿数字商店</a><a id="workbench-link" href="/app/">工作台</a><span></span>
 <template v-if="!admin&&me.name"><button @click="help='订单查询';open()">订单查询</button><button @click="help='购买帮助';open()">购买帮助</button></template>
 <template v-else-if="admin"><a href="./">预览商店</a></template></nav></header>
 <main v-if="ready">
@@ -53,6 +53,7 @@
 <form class="box" @submit.prevent="addSale"><label>云猫订单号<input required v-model.trim="order.ref" pattern="[a-zA-Z0-9_\-]{3,80}"></label><label>商品<select required v-model="order.product"><option v-for="g in goods" :value="g.id">{{g.name}}</option></select></label><label>实付金额（元）<input required type="number" step=".01" min=".01" v-model="order.price"></label><button class="primary">登记已付款订单</button></form>
 <div class="item" v-for="s in sales"><b>{{s.name}}</b><span>{{s.ref}} · {{s.created}} UTC</span><span>{{money(s.cents)}}</span><button v-if="!s.refunded" @click="refund(s)">标记已退款</button><span v-else>已退款</span></div></template></template></main></div>
 <script src="./vue.js"></script><script>
+if(window.self!==window.top)document.getElementById('workbench-link').remove()
 Vue.createApp({
  data:()=>({admin:location.pathname.endsWith('/admin'),ready:false,me:{},people:[],authOpen:false,signup:false,credentials:{},days:{月卡:30,季卡:90,年卡:365},batch:{quantity:1},batches:[],busy:false,logged:false,tab:'商品管理',q:'',cat:'全部',goods:[],sales:[],order:{},error:'',edit:null,selected:null,help:''}),
  computed:{

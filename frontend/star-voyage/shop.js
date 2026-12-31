@@ -1,6 +1,6 @@
 window.mountShop=function(host,api,manager,admin){
   const shadow=host.attachShadow({mode:'open'});
-  shadow.innerHTML='<link rel="stylesheet" href="./shop.css?v=3"><div></div>';
+  shadow.innerHTML='<link rel="stylesheet" href="./shop.css?v=ledger4"><div></div>';
   const app=Vue.createApp({
  template:`<header><nav><b class="logo">✦ 星屿数字商店</b><span></span>
 <template v-if="!admin"><button @click="help='订单查询';open()">订单查询</button><button @click="help='购买帮助';open()">购买帮助</button></template>
@@ -34,7 +34,25 @@ window.mountShop=function(host,api,manager,admin){
 </main>
 <main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p><p>{{paymentEnabled==='trial'?'仅 admin 可核验一笔 5 元月卡，未公开发售':paymentEnabled?'爱发电已启用，需核对方案和售价':'爱发电未启用'}}</p>
 <template v-if="logged"><div class="tabs"><button v-for="t in tabs" :aria-pressed="tab===t" @click="tab=t;error='';edit=null;load()">{{t}}</button></div>
-<template v-if="tab==='兑换码'"><form class="box" @submit.prevent="issue">
+<template v-if="tab==='兑换码台账'">
+<h2>兑换码台账</h2>
+<div class="row" style="flex-wrap:wrap">
+<select aria-label="发码批次" style="max-width:100%" v-model="bid" @change="readLedger">
+<option v-for="b in batches" :value="b.id">{{b.title}} · {{beijing(b.created+'Z')}} · {{b.id.slice(0,8)}}</option></select>
+<select aria-label="兑换状态" v-model="filter"><option>全部</option><option>已兑换</option><option>未兑换</option></select>
+<button @click="load">刷新</button></div>
+<p v-if="!batches.length">暂无发码批次</p>
+<template v-else>
+<p>共 {{ledger.length}} 枚　已兑换 {{used}} 枚　未兑换 {{ledger.length-used}} 枚</p>
+<p>行号对应本批次导出的 TXT 文件，时间均为北京时间。</p>
+<div style="overflow:auto;max-height:54vh"><table class="codes">
+<thead><tr><th>导出行号</th><th>状态</th><th>兑换账号</th><th>兑换时间</th><th>本次兑换后到期时间</th></tr></thead>
+<tbody><tr v-for="r in filtered" :key="r.line"><td>{{r.line}}</td>
+<td><strong :style="{color:r.redeemed?'#12684e':'#775217'}">{{r.redeemed?'已兑换':'未兑换'}}</strong></td>
+<td>{{r.redeemed?(r.username||'账号已删除'):'—'}}</td><td>{{beijing(r.redeemed)}}</td><td>{{beijing(r.expires)}}</td></tr></tbody></table></div>
+<p v-if="!filtered.length&&!error">没有符合条件的兑换码</p>
+</template></template>
+<template v-else-if="tab==='兑换码'"><form class="box" @submit.prevent="issue">
 <label>选择会员商品<select required v-model="batch.product"><option v-for="g in goods.filter(g=>g.category==='会员卡')" :value="g.id">{{g.name}} · {{days[g.design]}} 天</option></select></label>
 <label>数量（1 至 500）<input required type="number" min="1" max="500" v-model="batch.quantity"></label><button class="primary" :disabled="busy">生成兑换码</button></form>
 <p>每行一枚兑换码。请勿将同一批次重复导入爱发电。</p>
@@ -53,15 +71,27 @@ window.mountShop=function(host,api,manager,admin){
 <template v-else><h2>已核实收入 {{money(total)}}</h2><p>按已登记实付金额合计，扣除已标记全额退款的订单，未扣平台费用。请先在爱发电核实，每单登记一件。</p>
 <form class="box" @submit.prevent="addSale"><label>爱发电订单号<input required v-model.trim="order.ref" pattern="[a-zA-Z0-9_\-]{3,80}"></label><label>商品<select required v-model="order.product"><option v-for="g in goods" :value="g.id">{{g.name}}</option></select></label><label>实付金额（元）<input required type="number" step=".01" min=".01" v-model="order.price"></label><button class="primary">登记已付款订单</button></form>
 <div class="item" v-for="s in sales"><b>{{s.name}}</b><span>{{s.ref}} · {{s.created}} UTC</span><span>{{money(s.cents)}}</span><button v-if="!s.refunded" @click="refund(s)">标记已退款</button><span v-else>已退款</span></div></template></template></main>`,
- data:()=>({admin,manager,checkout:null,refNo:'',notice:'',paymentEnabled:false,days:{月卡:30,季卡:90,年卡:365},batch:{quantity:1},batches:[],busy:false,logged:manager,tab:'商品管理',q:'',cat:'全部',goods:[],sales:[],order:{},error:'',edit:null,selected:null,help:''}),
+ data:()=>({admin,manager,checkout:null,refNo:'',notice:'',paymentEnabled:false,days:{月卡:30,季卡:90,年卡:365},batch:{quantity:1},batches:[],ledger:[],bid:'',filter:'全部',ledgerVersion:0,busy:false,logged:manager,tab:'商品管理',q:'',cat:'全部',goods:[],sales:[],order:{},error:'',edit:null,selected:null,help:''}),
  computed:{
- tabs(){return ['商品管理','订单与收入','兑换码']},
+ tabs(){return ['商品管理','订单与收入','兑换码','兑换码台账']},
+ used(){return this.ledger.filter(r=>r.redeemed).length},
+ filtered(){return this.ledger.filter(r=>this.filter==='全部'||!!r.redeemed===(this.filter==='已兑换'))},
  featured(){return this.goods.find(g=>g.design==='年卡')||this.goods[0]},
  categories(){return ['全部',...new Set(this.goods.map(g=>g.category))]},
  shown(){return this.goods.filter(g=>(this.cat==='全部'||this.cat===g.category)&&g.name.toLowerCase().includes(this.q.trim().toLowerCase()))},
  total(){return this.sales.reduce((n,s)=>n+(s.refunded?0:s.cents),0)}
  },
  methods:{
+ beijing(v){return v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'},
+ async readLedger(){
+   const version=++this.ledgerVersion;
+   this.ledger=[];this.error='';
+   if(!this.bid)return;
+   try{
+     const rows=await this.api('/batches/'+encodeURIComponent(this.bid)+'/ledger');
+     if(version===this.ledgerVersion)this.ledger=rows;
+   }catch(e){if(version===this.ledgerVersion)this.error=e.message}
+ },
  money:n=>'¥'+(n/100).toFixed(2),mark:g=>({'表格':'XLSX','工具':'TOOL'}[g.design]||'VIP'),
  async startPayment(){
     this.busy=true;
@@ -101,7 +131,15 @@ window.mountShop=function(host,api,manager,admin){
         if(this.request!==request)return;
         this.paymentEnabled=d.trial?'trial':d.payment_enabled;this.goods=d.goods;
         this.sales=d.sales;
-        if(this.tab==='兑换码')this.batches=await this.api('/batches');
+        if(this.tab.startsWith('兑换码')){
+          const batches=await this.api('/batches');
+          if(this.request!==request)return;
+          this.batches=batches;
+          if(this.tab==='兑换码台账'){
+            if(!batches.some(b=>b.id===this.bid))this.bid=batches[0]?.id||'';
+            await this.readLedger();
+          }
+        }
       }
     }catch(e){this.error=e.message}
  },

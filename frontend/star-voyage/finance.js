@@ -1110,8 +1110,8 @@
       <div class="fin-tablewrap">
         <div class="fin-scroll" style="max-height:60vh">
           <table class="fin-table">
-            <thead><tr><th>用户名</th><th>角色</th><th>绑定邮箱</th><th>飞书绑定</th><th>操作</th></tr></thead>
-            <tbody id="fin-userrows"><tr><td colspan="4" class="fin-empty">加载中…</td></tr></tbody>
+            <thead><tr><th>用户名</th><th>会员状态</th><th>到期时间（北京）</th><th>角色</th><th>绑定邮箱</th><th>飞书绑定</th><th>操作</th></tr></thead>
+            <tbody id="fin-userrows"><tr><td colspan="7" class="fin-empty">加载中…</td></tr></tbody>
           </table>
         </div>
       </div>`;
@@ -1146,7 +1146,7 @@
     try {
       data = await api("/api/users");
     } catch (e) {
-      tbody.innerHTML = `<tr><td colspan="4" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="fin-empty">读取失败：${esc(e.message)}</td></tr>`;
       return;
     }
 
@@ -1154,6 +1154,8 @@
       .map(
         (u) => `<tr>
           <td>${esc(u.username)}${u.username === (me && me.username) ? "（我）" : ""}</td>
+          <td>${u.vip_active?'<strong style="background:#ffe6a8;color:#51330a;border-radius:6px;padding:3px 8px">VIP</strong>':u.vip_expires?'VIP 已到期':'非 VIP'}</td>
+          <td>${u.vip_expires?new Date(u.vip_expires).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'—'}</td>
           <td>${esc(u.role)}</td>
           <td>${esc(u.email || '未绑定')}</td>
           <td class="${u.feishu ? "" : "miss"}">${u.feishu ? esc(u.feishu.slice(0, 14)) + "…" : "未绑定"}</td>

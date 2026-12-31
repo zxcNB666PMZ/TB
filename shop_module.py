@@ -136,6 +136,20 @@ def register(app, current_user, require_admin):
               LEFT JOIN shop_exports e ON b.id=e.batch GROUP BY b.id ORDER BY b.created DESC,b.id""")
             return c.fetchall()
 
+    @router.get('/batches/{bid}/ledger')
+    def ledger(bid:str,user=Depends(admin)):
+        with db.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as c:
+            c.execute("""SELECT n+1 AS line,h.username,h.redeemed,h.expires
+                         FROM shop_batches b
+                         CROSS JOIN LATERAL generate_series(0,b.quantity-1) AS seq(n)
+                         LEFT JOIN api_vip_history h ON h.serial =
+                           (int2send(b.days::smallint) || decode(b.id,'hex') || int2send(n::smallint))
+                         WHERE b.id=%s ORDER BY n""",(bid,))
+            rows=c.fetchall()
+            if not rows:
+                raise HTTPException(404,'批次不存在')
+            return rows
+
     @router.post('/batches')
     def issue(p:Batch,user=Depends(admin)):
         with db.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as c:

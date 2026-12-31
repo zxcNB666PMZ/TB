@@ -669,6 +669,9 @@ def users(user=Depends(current_user)):
     with db.get_conn() as conn,conn.cursor() as cur:
         cur.execute('SELECT username,email FROM api_email_aliases')
         emails=dict(cur.fetchall())
+        cur.execute("""SELECT username,max(expires),max(expires)>now()
+                       FROM api_vip_history WHERE username IS NOT NULL GROUP BY username""")
+        memberships={name:(expiry,active) for name,expiry,active in cur.fetchall()}
     return {
         "rows": [
             {
@@ -676,6 +679,8 @@ def users(user=Depends(current_user)):
                 "role": permissions.normalize_role(u.get("role")),
                 "feishu": bound.get(u["username"]),
                 "email": emails.get(u['username']) or (u['username'] if '@' in u['username'] else None),
+                "vip_expires": memberships.get(u['username'],(None,False))[0],
+                "vip_active": memberships.get(u['username'],(None,False))[1],
             }
             for u in rows
         ],

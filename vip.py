@@ -43,6 +43,25 @@ def status(name):
         rows=cur.fetchall()
         return {'active':bool(rows and rows[0]['active']),'expires':rows[0]['expires'] if rows else None,'history':rows}
 
+def monthly_report(rows,selected):
+    report=cashflow_analysis.analyze(rows,selected)
+    end=int(selected[:4])*12+int(selected[5:])-1
+    months=[f'{i//12:04d}-{i%12+1:02d}' for i in range(end-5,end+1)]
+    trend={row['month']:row for row in report['trend']}
+    report['half_year']=[trend.get(m,{'month':m,'count':0}) for m in months]
+    report['comparison']=None
+    if report['current']['count'] and trend.get(months[-2],{}).get('count'):
+        last=cashflow_analysis.analyze(rows,months[-2])
+        before={r['name']:r['amount'] for r in last['categories']}
+        after={r['name']:r['amount'] for r in report['categories']}
+        changes=[dict(name=k,delta=after.get(k,0)-before.get(k,0))
+                 for k in sorted(before.keys()|after.keys()) if after.get(k,0)!=before.get(k,0)]
+        report['comparison']={
+            'delta':{k:report['current'][k]-last['current'][k] for k in ('income','expense','net')},
+            'changes':sorted(changes,key=lambda r:abs(r['delta']),reverse=True)}
+    return report
+
+
 def register(app,current_user,require_page):
     @app.get('/api/vip')
     def info(user=Depends(current_user)):
@@ -69,5 +88,5 @@ def register(app,current_user,require_page):
         require_page(user,'📈 流水智能分类')
         if not status(user['username'])['active']:raise HTTPException(403,'请先开通或续费 VIP')
         selected=cashflow_analysis.month_value(month)
-        return cashflow_analysis.analyze(statement_templates.list_rows(),selected)
+        return monthly_report(statement_templates.list_rows(),selected)
 

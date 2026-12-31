@@ -76,9 +76,13 @@ def register(app, current_user, require_admin):
     @router.get('/products')
     def products(user=Depends(current_user)):
         with db.get_conn() as conn, conn.cursor(cursor_factory=RealDictCursor) as c:
+            closed=False
+            if afdian_pay.trial_access(user):
+                c.execute('SELECT 1 FROM shop_checkouts WHERE trial_slot AND ref IS NOT NULL')
+                closed=bool(c.fetchone())
             c.execute("SELECT * FROM shop_goods WHERE visible ORDER BY id")
             return [dict(id=g['id'],name=g['name'],category=g['category'],cents=g['cents'],
-                         description=g['description'],design=g['design'],available=afdian_pay.available(g))
+                         description=g['description'],design=g['design'],available=not closed and afdian_pay.available(g,user))
                     for g in c.fetchall()]
 
     @router.get('/manage')
@@ -87,7 +91,7 @@ def register(app, current_user, require_admin):
             c.execute('SELECT * FROM shop_goods ORDER BY id')
             goods=c.fetchall()
             c.execute('SELECT * FROM shop_sales ORDER BY created DESC,ref')
-            return {'goods':goods,'sales':c.fetchall(),'payment_enabled':afdian_pay.enabled()}
+            return {'goods':goods,'sales':c.fetchall(),'payment_enabled':afdian_pay.enabled(),'trial':afdian_pay.trial()}
 
     @router.post('/manage/products',dependencies=[Depends(admin)])
     def save(p:Product):

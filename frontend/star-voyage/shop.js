@@ -22,7 +22,8 @@ window.mountShop=function(host,api,manager,admin){
 <p>本次开通 {{checkout.days}} 天，实付 {{money(checkout.cents)}}。复制下方绑定码，粘贴到爱发电的订单留言中。仅选对应方案的 1 份，不要加价、使用兑换码或重复付款。</p>
 <input readonly :value="checkout.memo" aria-label="付款绑定码" @focus="$event.target.select()">
 <a class="primary" :href="checkout.url" target="_blank" rel="noopener noreferrer">前往爱发电付款 ↗</a>
-<p>付款后查看会员中心。未到账请在「订单查询」补查，漏填留言请联系管理员。</p></div>
+<p v-if="checkout.trial">仅限一次真实付款。支付后请返回「订单查询」，输入爱发电订单号核验。未到账不要重复支付。</p>
+<p v-else>付款后查看会员中心。未到账请在「订单查询」补查，漏填留言请联系管理员。</p></div>
 <button v-else disabled>暂未开售</button></template>
 <template v-else><h2>{{help}}</h2><form v-if="help==='订单查询'" @submit.prevent="confirmPayment">
 <label>爱发电订单号<input required v-model.trim="refNo" inputmode="numeric"></label>
@@ -30,7 +31,7 @@ window.mountShop=function(host,api,manager,admin){
 <p v-else>先生成付款绑定码，在爱发电下单时原样填写到留言。核实付款后自动开通，未到账时用订单号补查。请勿向他人透露绑定码。</p>
 </template><p role="status">{{notice}}</p></section></dialog>
 </main>
-<main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p><p>{{paymentEnabled?'爱发电已启用，需核对方案和售价':'爱发电未启用：请先在服务器配置创作者 ID、API Token 和开关。'}}</p>
+<main v-if="admin"><h1>商店管理</h1><p role="alert">{{error}}</p><p>{{paymentEnabled==='trial'?'仅 admin 可测试一笔 5 元月卡，未公开发售':paymentEnabled?'爱发电已启用，需核对方案和售价':'爱发电未启用'}}</p>
 <template v-if="logged"><div class="tabs"><button v-for="t in tabs" :aria-pressed="tab===t" @click="tab=t;error='';edit=null;load()">{{t}}</button></div>
 <template v-if="tab==='兑换码'"><form class="box" @submit.prevent="issue">
 <label>选择会员商品<select required v-model="batch.product"><option v-for="g in goods.filter(g=>g.category==='会员卡')" :value="g.id">{{g.name}} · {{days[g.design]}} 天</option></select></label>
@@ -96,7 +97,7 @@ window.mountShop=function(host,api,manager,admin){
       }else{
         const d=await this.api('/manage');
         if(this.request!==request)return;
-        this.paymentEnabled=d.payment_enabled;this.goods=d.goods;
+        this.paymentEnabled=d.trial?'trial':d.payment_enabled;this.goods=d.goods;
         this.sales=d.sales;
         if(this.tab==='兑换码')this.batches=await this.api('/batches');
       }

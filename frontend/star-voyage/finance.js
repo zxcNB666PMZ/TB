@@ -113,6 +113,7 @@
     document.querySelectorAll('.subpage').forEach(p => { p.innerHTML = ''; p.classList.add('hidden'); });
     const badge = $("#fin-user-badge");
     if (badge) badge.remove();
+    document.getElementById('fin-vip-center')?.remove();
     if (logState.timer) { clearInterval(logState.timer); logState.timer = null; }
     if (reload) buildLogin();
   }
@@ -761,6 +762,12 @@
       if (confirm("确定退出登录？")) logout();
     });
     tools.prepend(span);
+    const vipButton=document.createElement('button');
+    vipButton.id='fin-vip-center';
+    vipButton.textContent='会员中心';
+    vipButton.style.cssText='width:auto;padding:0 10px;white-space:nowrap;font-size:13px';
+    vipButton.onclick=()=>window.openVip(api,me,esc,money);
+    tools.prepend(vipButton);
   }
 
   /* ---------------- 流水导入 / 查询 ---------------- */

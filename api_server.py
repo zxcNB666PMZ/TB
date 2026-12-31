@@ -43,6 +43,7 @@ import email_accounts  # noqa: E402
 import invoice_booking
 import ledger_history
 import admin_ops
+import vip
 import statement_templates
 import cashflow_analysis
 
@@ -132,6 +133,7 @@ async def lifespan(_app):
         cashflow_analysis.ensure_schema()
         ledger_history.ensure_schema()
         admin_ops.ensure_schema()
+        vip.ensure_schema()
         print("[startup] 数据库连接正常，表结构已就绪", flush=True)
     except Exception:
         logging.exception("8000 数据库初始化失败")
@@ -1003,6 +1005,7 @@ email_accounts.register(app, current_user, require_admin, SECRET)
 invoice_booking.register_admin_routes(app,current_user,require_admin)
 ledger_history.register(app,current_user,require_admin)
 admin_ops.register(app,current_user,require_admin)
+vip.register(app,current_user,require_page)
 from workbench_features import csv_response
 statement_templates.register(app,current_user,require_page,csv_response)
 cashflow_analysis.register(app,current_user,require_page)
